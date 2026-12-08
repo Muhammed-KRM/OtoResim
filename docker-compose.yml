@@ -1,0 +1,50 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: otoresim-dev-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-otoresim}
+      POSTGRES_USER: ${POSTGRES_USER:-otoresim}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-otoresim_dev_pass}
+    ports:
+      - "127.0.0.1:5439:5432"
+    volumes:
+      - otoresim_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-otoresim} -d ${POSTGRES_DB:-otoresim}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    container_name: otoresim-dev-redis
+    profiles: ["saas"]
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:6389:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  minio:
+    image: minio/minio:latest
+    container_name: otoresim-dev-minio
+    profiles: ["saas"]
+    restart: unless-stopped
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-otoresim_minio}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-otoresim_minio_pass}
+    ports:
+      - "127.0.0.1:9030:9000"
+      - "127.0.0.1:9031:9001"
+    volumes:
+      - otoresim_miniodata:/data
+
+volumes:
+  otoresim_pgdata:
+  otoresim_miniodata:

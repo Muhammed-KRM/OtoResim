@@ -1,0 +1,13 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://otoresim.local/schemas/command-spec.schema.json",
+  "title": "OtoResim CommandPayload",
+  "type": "object",
+  "required": ["commandId", "params"],
+  "properties": {
+    "commandId": { "type": "string", "minLength": 3 },
+    "params": { "type": "object" },
+    "actor": { "type": "string", "enum": ["user", "ai_agent"] },
+    "correlationId": { "type": "string" }
+  }
+}

@@ -1,0 +1,35 @@
+# Dependencies
+node_modules/
+.venv/
+venv/
+__pycache__/
+*.pyc
+*.pyo
+
+# Environment & Secrets
+.env
+.env.local
+.env.*.local
+
+# Local Data & Databases
+data/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+
+# Build & Coverage Outputs
+dist/
+build/
+coverage/
+.vite/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+htmlcov/
+
+# OS & Editor
+.DS_Store
+Thumbs.db
+*.log

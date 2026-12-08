@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://otoresim.local/schemas/scene-graph.schema.json",
+  "title": "OtoResim SceneDocument",
+  "type": "object",
+  "required": ["id", "name", "mode", "width", "height", "layers", "version"],
+  "properties": {
+    "id": { "type": "string", "minLength": 1 },
+    "name": { "type": "string", "minLength": 1 },
+    "mode": { "type": "string", "enum": ["free", "thumbnail", "character", "logo"] },
+    "width": { "type": "integer", "minimum": 16, "maximum": 8192 },
+    "height": { "type": "integer", "minimum": 16, "maximum": 8192 },
+    "version": { "type": "integer", "minimum": 1 },
+    "layers": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "name", "type", "visible", "locked", "opacity", "blendMode", "transform"],
+        "properties": {
+          "id": { "type": "string" },
+          "name": { "type": "string" },
+          "type": { "type": "string", "enum": ["raster", "vector", "text", "shape", "sketch_guide", "adjustment", "mask"] },
+          "semanticRole": { "type": "string" },
+          "visible": { "type": "boolean" },
+          "locked": { "type": "boolean" },
+          "opacity": { "type": "number", "minimum": 0, "maximum": 1 },
+          "blendMode": { "type": "string" }
+        }
+      }
+    }
+  }
+}
