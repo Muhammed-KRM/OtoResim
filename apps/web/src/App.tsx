@@ -3,14 +3,19 @@ import type { PointerEvent, WheelEvent } from 'react';
 import type { LayerNode, WorkspaceMode } from '@otoresim/shared-schema';
 import './styles/studio.css';
 import { SkiaRenderer } from './engine/canvaskit/SkiaRenderer.js';
+import { GhostPreviewManager } from './engine/commands/GhostPreviewManager.js';
 import { PointerController } from './engine/tools/PointerController.js';
+import { RegionAskTool, type RegionBox } from './engine/tools/RegionAskTool.js';
 import { TOOL_SHORTCUTS, type ToolId } from './engine/tools/ToolManager.js';
 import type { SketchSemanticColor } from './engine/commands/handlers/layerCommands.js';
 import { useStudioStore } from './store/useStudioStore.js';
+import { useAgentStore } from './store/useAgentStore.js';
 import { apiClient } from './services/apiClient.js';
+import { StudioWsClient } from './services/wsClient.js';
 import { TopHeaderBar } from './components/layout/TopHeaderBar.js';
 import { LeftToolStrip, type StudioToolId } from './components/layout/LeftToolStrip.js';
 import { CanvasViewport } from './components/layout/CanvasViewport.js';
+import { LeftDirectorPanel, type DirectorSuggestedPatch } from './components/panels/LeftDirectorPanel.js';
 import { RightPropertiesPanel } from './components/panels/RightPropertiesPanel.js';
 import { RightLayersPanel, type QuickLayerType } from './components/panels/RightLayersPanel.js';
 import { DevDiagnosticsModal } from './components/panels/DevDiagnosticsModal.js';
@@ -45,12 +50,35 @@ export function App() {
   const setDiagnosticsOpen = useStudioStore((s) => s.setDiagnosticsOpen);
 
   const [apiHealthy, setApiHealthy] = useState(true);
+  const [regionAskActive, setRegionAskActive] = useState(false);
+  const [stagedPreviewDoc, setStagedPreviewDoc] = useState<typeof document | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const rendererRef = useRef<SkiaRenderer | null>(null);
+  const ghostManagerRef = useRef<GhostPreviewManager | null>(null);
+  const regionAskToolRef = useRef<RegionAskTool | null>(null);
+
+  if (!ghostManagerRef.current) {
+    ghostManagerRef.current = new GhostPreviewManager(useStudioStore.getState().commandBus);
+  }
+  if (!regionAskToolRef.current) {
+    regionAskToolRef.current = new RegionAskTool();
+  }
+
+  const agentMessages = useAgentStore((s) => s.messages);
+  const pendingPatch = useAgentStore((s) => s.pendingPatch);
+  const qaResult = useAgentStore((s) => s.qaResult);
+  const deepThink = useAgentStore((s) => s.deepThink);
+  const agentLoading = useAgentStore((s) => s.isLoading);
+  const progressStage = useAgentStore((s) => s.progressStage);
+  const progressPercent = useAgentStore((s) => s.progressPercent);
+  const wsStatus = useAgentStore((s) => s.wsStatus);
+  const agentError = useAgentStore((s) => s.lastError);
+
+  const activeDisplayDoc = stagedPreviewDoc ?? document;
 
   const selectedLayer = useMemo(
-    () => document.layers.find((layer) => layer.id === selectedLayerId) ?? null,
-    [document.layers, selectedLayerId],
+    () => activeDisplayDoc.layers.find((layer) => layer.id === selectedLayerId) ?? null,
+    [activeDisplayDoc.layers, selectedLayerId],
   );
 
   // Backend sağlık kontrolü
@@ -107,14 +135,77 @@ export function App() {
     };
   }, [setRendererStats]);
 
-  // Sahne, seçim veya görünüm değiştiğinde yeniden çiz
+  // Sahne, seçim veya görünüm değiştiğinde yeniden çiz (GhostPatch önizlemesi dahil)
   useEffect(() => {
     const renderer = rendererRef.current;
     if (!renderer) return;
     renderer.setViewport(viewport.panX, viewport.panY, viewport.zoom);
-    const stats = renderer.renderScene(document, { selectedLayerId });
+    const stats = renderer.renderScene(activeDisplayDoc, { selectedLayerId });
     setRendererStats({ rendererBackend: stats.backend, lastRenderMs: stats.renderMs });
-  }, [document, selectedLayerId, viewport.panX, viewport.panY, viewport.zoom, setRendererStats]);
+  }, [activeDisplayDoc, selectedLayerId, viewport.panX, viewport.panY, viewport.zoom, setRendererStats]);
+
+  // WebSocket yönetmen oturumu
+  useEffect(() => {
+    if (typeof WebSocket === 'undefined') {
+      return undefined;
+    }
+    const client = new StudioWsClient();
+    const agentStore = useAgentStore.getState();
+    const unsubStatus = client.onStatusChange((status) => {
+      agentStore.setWsStatus(status);
+    });
+    const unsubMsg = client.onMessage((msg) => {
+      const store = useAgentStore.getState();
+      if (msg.type === 'step_progress') {
+        store.setProgress(msg.stage, msg.percent);
+      } else if (msg.type === 'ghost_patch') {
+        const currentDoc = useStudioStore.getState().document;
+        const commands = msg.patch.commands ?? [];
+        const staged = ghostManagerRef.current?.stage(
+          {
+            patchId: msg.patch.patchId,
+            summary: msg.patch.summary,
+            rationale: msg.patch.rationale,
+            commands,
+          },
+          currentDoc,
+        );
+        if (staged?.ok && staged.staged) {
+          setStagedPreviewDoc(staged.staged.previewDoc);
+        }
+        store.setPendingPatch({
+          patchId: msg.patch.patchId,
+          summary: msg.patch.summary,
+          rationale: msg.patch.rationale,
+          commands,
+          status: 'pending',
+        });
+      } else if (msg.type === 'request_snapshot') {
+        try {
+          const dataUrl = canvasRef.current?.toDataURL('image/png') ?? '';
+          const b64 = dataUrl.includes(',') ? dataUrl.split(',')[1] : '';
+          client.sendSnapshotResponse(b64, { requestId: msg.requestId });
+        } catch {
+          client.sendSnapshotResponse('', { requestId: msg.requestId });
+        }
+      } else if (msg.type === 'verification_result') {
+        const cur = store.pendingPatch;
+        if (cur && (!msg.patchId || cur.patchId === msg.patchId)) {
+          store.setPendingPatch({
+            ...cur,
+            approvedByVlm: msg.approved,
+            critique: msg.critique,
+          });
+        }
+      }
+    });
+    client.connect(projectId);
+    return () => {
+      unsubStatus();
+      unsubMsg();
+      client.disconnect();
+    };
+  }, [projectId]);
 
   // Unified PointerController
   const pointerController = useMemo(
@@ -203,9 +294,16 @@ export function App() {
         return;
       }
 
+      if (event.key.trim().toLowerCase() === 'q') {
+        event.preventDefault();
+        setRegionAskActive((prev) => !prev);
+        return;
+      }
+
       const mapped = TOOL_SHORTCUTS[event.key.trim().toLowerCase()];
       if (mapped) {
         event.preventDefault();
+        setRegionAskActive(false);
         setActiveTool(mapped);
       }
     };
@@ -401,6 +499,148 @@ export function App() {
     [dispatchCommand],
   );
 
+  const handleSendAgentMessage = useCallback(async (text: string) => {
+    const store = useAgentStore.getState();
+    const studio = useStudioStore.getState();
+    store.setError(null);
+    store.setLoading(true);
+    store.setProgress('İstek hazırlanıyor', 20);
+    store.addMessage({ role: 'user', content: text });
+
+    let snapshotBase64: string | undefined;
+    try {
+      const url = canvasRef.current?.toDataURL('image/png');
+      if (url && url.includes(',')) {
+        snapshotBase64 = url.split(',')[1];
+      }
+    } catch {
+      snapshotBase64 = undefined;
+    }
+
+    try {
+      const response = await apiClient.agentChat({
+        projectId: studio.projectId,
+        message: text,
+        sceneJson: studio.document,
+        snapshotBase64,
+        deepThink: store.deepThink,
+      });
+
+      store.addMessage({
+        role: 'assistant',
+        content: response.reply,
+        modelUsed: response.modelUsed,
+        ghostPatchId: response.ghostPatch?.patchId,
+      });
+
+      if (response.ghostPatch && response.ghostPatch.commands.length > 0) {
+        const staged = ghostManagerRef.current?.stage(
+          {
+            patchId: response.ghostPatch.patchId,
+            summary: response.ghostPatch.summary,
+            rationale: response.ghostPatch.rationale,
+            commands: response.ghostPatch.commands,
+          },
+          studio.document,
+        );
+        if (staged?.ok && staged.staged) {
+          setStagedPreviewDoc(staged.staged.previewDoc);
+        }
+        store.setPendingPatch({
+          patchId: response.ghostPatch.patchId,
+          summary: response.ghostPatch.summary,
+          rationale: response.ghostPatch.rationale,
+          commands: response.ghostPatch.commands,
+          status: 'pending',
+          approvedByVlm: response.executedVerification,
+        });
+      }
+    } catch (err) {
+      store.setError(err instanceof Error ? err.message : 'AI yönetmen isteği başarısız oldu.');
+    } finally {
+      store.setLoading(false);
+      store.setProgress(null, 0);
+    }
+  }, []);
+
+  const handleAcceptPatch = useCallback(() => {
+    const agentState = useAgentStore.getState();
+    const patch = agentState.pendingPatch;
+    if (!patch) return;
+
+    for (const cmd of patch.commands) {
+      dispatchCommand({
+        actor: cmd.actor ?? 'ai_agent',
+        commandId: cmd.commandId,
+        params: cmd.params,
+      });
+    }
+
+    ghostManagerRef.current?.reject();
+    setStagedPreviewDoc(null);
+    agentState.clearPendingPatch();
+  }, [dispatchCommand]);
+
+  const handleRejectPatch = useCallback(() => {
+    ghostManagerRef.current?.reject();
+    setStagedPreviewDoc(null);
+    useAgentStore.getState().clearPendingPatch();
+  }, []);
+
+  const handleRunRegionAsk = useCallback(async (box: RegionBox, question = 'Bu bölgedeki tasarım uyumu nasıl?') => {
+    const store = useAgentStore.getState();
+    const studio = useStudioStore.getState();
+    const tool = regionAskToolRef.current ?? new RegionAskTool();
+    store.setLoading(true);
+    try {
+      const payload = tool.buildRegionAskPayload({
+        projectId: studio.projectId,
+        question,
+        box,
+        layers: studio.document.layers,
+        canvasEl: canvasRef.current,
+        deepThink: store.deepThink,
+        documentWidth: studio.document.width,
+        documentHeight: studio.document.height,
+      });
+      const qa = await apiClient.agentVisualQa(payload);
+      store.setQaResult({
+        question,
+        answer: qa.answer,
+        modelUsed: qa.modelUsed,
+        suggestedPatch: qa.suggestedPatch
+          ? {
+              patchId: qa.suggestedPatch.patchId,
+              summary: qa.suggestedPatch.summary,
+              rationale: qa.suggestedPatch.rationale,
+              commands: qa.suggestedPatch.commands,
+              status: 'pending',
+            }
+          : null,
+        regionBox: box,
+      });
+    } catch (err) {
+      store.setError(err instanceof Error ? err.message : 'Bölge QA isteği başarısız oldu.');
+    } finally {
+      store.setLoading(false);
+    }
+  }, []);
+
+  const handleApplyQaSuggestion = useCallback(
+    (patch: DirectorSuggestedPatch) => {
+      const commandsToRun = patch.commands ?? [];
+      for (const cmd of commandsToRun) {
+        dispatchCommand({
+          actor: cmd.actor ?? 'ai_agent',
+          commandId: cmd.commandId,
+          params: cmd.params,
+        });
+      }
+      useAgentStore.getState().setQaResult(null);
+    },
+    [dispatchCommand],
+  );
+
   const handleDeleteLayer = useCallback(
     (layerId: string) => {
       dispatchCommand({
@@ -443,11 +683,36 @@ export function App() {
       <div className="studio-workspace">
         <LeftToolStrip
           activeTool={activeTool as StudioToolId}
-          onSelectTool={(tool) => setActiveTool(tool as ToolId)}
+          onSelectTool={(tool) => {
+            setRegionAskActive(false);
+            setActiveTool(tool as ToolId);
+          }}
           activeSketchColor={sketchSemanticColor}
           onSelectSketchColor={(hex) =>
             setToolOptions({ sketchSemanticColor: hex as SketchSemanticColor })
           }
+        />
+
+        <LeftDirectorPanel
+          messages={agentMessages}
+          pendingPatch={pendingPatch}
+          qaResult={qaResult}
+          deepThink={deepThink}
+          isLoading={agentLoading}
+          progressStage={progressStage}
+          progressPercent={progressPercent}
+          wsStatus={wsStatus}
+          regionAskActive={regionAskActive}
+          lastError={agentError}
+          onToggleDeepThink={(enabled) => useAgentStore.getState().setDeepThink(enabled)}
+          onToggleRegionAsk={() => setRegionAskActive((prev) => !prev)}
+          onSendMessage={(text) => {
+            void handleSendAgentMessage(text);
+          }}
+          onAcceptPatch={() => handleAcceptPatch()}
+          onRejectPatch={() => handleRejectPatch()}
+          onApplyQaSuggestion={handleApplyQaSuggestion}
+          onDismissQaResult={() => useAgentStore.getState().setQaResult(null)}
         />
 
         <CanvasViewport
@@ -458,9 +723,34 @@ export function App() {
           panX={viewport.panX}
           panY={viewport.panY}
           activeTool={activeTool as StudioToolId}
-          onPointerDown={(e) => pointerController.onPointerDown(toDocPointer(e))}
-          onPointerMove={(e) => pointerController.onPointerMove(toDocPointer(e))}
-          onPointerUp={(e) => pointerController.onPointerUp(toDocPointer(e))}
+          onPointerDown={(e) => {
+            const pt = toDocPointer(e);
+            if (regionAskActive) {
+              regionAskToolRef.current?.startDrag(pt.x, pt.y);
+              return;
+            }
+            pointerController.onPointerDown(pt);
+          }}
+          onPointerMove={(e) => {
+            const pt = toDocPointer(e);
+            if (regionAskActive && regionAskToolRef.current?.isDragging()) {
+              regionAskToolRef.current.updateDrag(pt.x, pt.y);
+              return;
+            }
+            pointerController.onPointerMove(pt);
+          }}
+          onPointerUp={(e) => {
+            const pt = toDocPointer(e);
+            if (regionAskActive && regionAskToolRef.current?.isDragging()) {
+              const box = regionAskToolRef.current.endDrag(pt.x, pt.y);
+              setRegionAskActive(false);
+              if (box) {
+                void handleRunRegionAsk(box);
+              }
+              return;
+            }
+            pointerController.onPointerUp(pt);
+          }}
           onWheel={handleCanvasWheel}
           onZoomIn={() => setViewport({ zoom: Math.min(8, Number((viewport.zoom * 1.25).toFixed(2))) })}
           onZoomOut={() => setViewport({ zoom: Math.max(0.1, Number((viewport.zoom / 1.25).toFixed(2))) })}
@@ -470,7 +760,7 @@ export function App() {
         <aside className="studio-right-dock" aria-label="Sağ Stüdyo Panelleri">
           <RightPropertiesPanel selectedLayer={selectedLayer} onUpdateLayer={handleUpdateLayer} />
           <RightLayersPanel
-            layers={document.layers}
+            layers={activeDisplayDoc.layers}
             selectedLayerId={selectedLayerId}
             onSelectLayer={selectLayer}
             onToggleVisibility={handleToggleVisibility}

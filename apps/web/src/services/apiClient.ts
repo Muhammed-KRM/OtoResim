@@ -341,4 +341,63 @@ export const apiClient = {
       correlationId,
     );
   },
+
+  agentChat(
+    payload: {
+      projectId: string;
+      message: string;
+      sceneJson?: SceneDocument;
+      snapshotBase64?: string;
+      deepThink?: boolean;
+      modelOverrides?: Record<string, string>;
+    },
+    correlationId?: string,
+  ): Promise<{
+    reply: string;
+    ghostPatch?: {
+      patchId: string;
+      summary: string;
+      rationale: string;
+      commands: Array<{ actor: CommandActor; commandId: CommandId; params: Record<string, unknown> }>;
+      status?: string;
+    } | null;
+    executedVerification: boolean;
+    modelUsed: string;
+    correlationId: string;
+  }> {
+    return requestJson(
+      '/agent/chat',
+      { method: 'POST', body: JSON.stringify(payload) },
+      correlationId,
+    );
+  },
+
+  agentVisualQa(
+    payload: {
+      projectId: string;
+      question: string;
+      globalPngB64: string;
+      cropPngB64: string;
+      regionLayersJson?: unknown[];
+      deepThink?: boolean;
+    },
+    correlationId?: string,
+  ): Promise<{
+    answer: string;
+    suggestedPatch?: {
+      patchId: string;
+      summary: string;
+      rationale: string;
+      commands: Array<{ actor: CommandActor; commandId: CommandId; params: Record<string, unknown> }>;
+      status?: string;
+    } | null;
+    modelUsed: string;
+    correlationId: string;
+  }> {
+    return requestJson(
+      '/agent/qa',
+      { method: 'POST', body: JSON.stringify(payload) },
+      correlationId,
+    );
+  },
 };

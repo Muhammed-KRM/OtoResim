@@ -1,0 +1,383 @@
+"""3 vitesli Tasarim Yonetmeni Orkestratoru (T14)."""
+
+import json
+import time
+from collections.abc import Awaitable, Callable
+from typing import Any
+
+from api.agent.mcp_tools import (
+    build_ghost_patch,
+    parse_completion_response,
+    to_image_data_uri,
+    to_openai_tools,
+)
+from api.config import get_settings
+from api.core.exceptions import ProviderError
+from api.core.observability import get_correlation_id, trace_call
+from api.core.security import redact_secrets
+from api.db.log_repository import LogRepository
+from api.providers.antigravity_proxy import AntigravityProxyClient
+
+WsSendFn = Callable[[dict[str, Any]], Awaitable[Any]]
+
+_DIRECTOR_SYSTEM_PROMPT = (
+    "Sen OtoResim'in AI Tasarim Yonetmenisin. Kullanicinin tasarim istegini ve mevcut sahne "
+    "JSON'ini analiz ederek 13 editor aracindan (tool_calls) uygun olanlari uret. "
+    "60-30-10 renk dengesi, gorsel hiyerarsi ve katman temizligini gozet."
+)
+
+_INTENT_SYSTEM_PROMPT = (
+    "Kullanici isteginin niyetini ve karmasikligini siniflandir. "
+    'Sadece JSON don: {"intent": "edit"|"qa"|"chat", "complexity": "routine"|"complex"}.'
+)
+
+_VERIFY_SYSTEM_PROMPT = (
+    "Uygulanan tasarim yamasindan sonraki tuval goruntusunu incele. "
+    'Kisaca dogrulama sonucu don: {"ok": true|false, "notes": "..."}.'
+)
+
+
+class DesignDirectorOrchestrator:
+    """Light niyet kontrolu -> Fast/Smart/Expert yonlendirmeli AI Tasarim Yonetmeni."""
+
+    def __init__(
+        self,
+        proxy_client: AntigravityProxyClient | None = None,
+        log_repo: LogRepository | None = None,
+    ) -> None:
+        self._log_repo = log_repo or LogRepository()
+        self._proxy_client = proxy_client or AntigravityProxyClient(log_repo=self._log_repo)
+
+    def _resolve_gear_models(self, model_overrides: dict[str, str] | None) -> dict[str, str]:
+        settings = get_settings()
+        overrides = model_overrides or {}
+        return {
+            "light": overrides.get("light") or settings.antigravity_light_model,
+            "fast": overrides.get("fast") or settings.antigravity_fast_model,
+            "smart": overrides.get("smart") or settings.antigravity_smart_model,
+            "expert": overrides.get("expert") or settings.antigravity_expert_model,
+            "execution": overrides.get("execution", ""),
+        }
+
+    async def _classify_intent(
+        self,
+        *,
+        message: str,
+        layer_count: int,
+        light_model: str,
+    ) -> dict[str, Any]:
+        """Light model ile hizli niyet ve karmasiklik kontrolu yapar; hatada guvenli geri duser."""
+        fallback = {
+            "intent": "edit",
+            "complexity": "complex" if layer_count >= 5 else "routine",
+        }
+        try:
+            resp = await self._proxy_client.chat_completions(
+                [
+                    {"role": "system", "content": _INTENT_SYSTEM_PROMPT},
+                    {
+                        "role": "user",
+                        "content": f"Katman sayisi: {layer_count}\nIstek: {message[:500]}",
+                    },
+                ],
+                model=light_model,
+            )
+        except ProviderError:
+            return fallback
+
+        choices = resp.get("choices")
+        if not isinstance(choices, list) or not choices:
+            return fallback
+        msg = choices[0].get("message", {}) if isinstance(choices[0], dict) else {}
+        content = str(msg.get("content") or "").strip()
+        try:
+            parsed = json.loads(content)
+            if isinstance(parsed, dict):
+                return {
+                    "intent": str(parsed.get("intent") or "edit"),
+                    "complexity": str(parsed.get("complexity") or fallback["complexity"]),
+                }
+        except ValueError:
+            if "complex" in content.lower():
+                return {"intent": "edit", "complexity": "complex"}
+        return fallback
+
+    def _select_execution_model(
+        self,
+        *,
+        gears: dict[str, str],
+        layer_count: int,
+        deep_think: bool,
+        intent_info: dict[str, Any],
+    ) -> str:
+        if gears.get("execution"):
+            return gears["execution"]
+        if deep_think:
+            return gears["expert"]
+        if layer_count >= 5 or intent_info.get("complexity") == "complex":
+            return gears["smart"]
+        return gears["fast"]
+
+    async def _log_ai_fallback(
+        self,
+        *,
+        cid: str,
+        model_name: str,
+        task_type: str,
+        prompt_summary: str,
+        latency_ms: float,
+        success: bool,
+    ) -> None:
+        """Proxy istemcisi kendi loglayicisina sahip degilse AIRequestLog kaydini yazar."""
+        if getattr(self._proxy_client, "_log_repo", None) is None and self._log_repo is not None:
+            await self._log_repo.write_ai_request(
+                correlation_id=cid,
+                provider="antigravity_proxy",
+                model_name=model_name,
+                task_type=task_type,
+                prompt_summary=redact_secrets(prompt_summary),
+                latency_ms=latency_ms,
+                http_status=200 if success else 502,
+                retry_count=0,
+                success=success,
+            )
+
+    async def _run_visual_verification(
+        self,
+        *,
+        cid: str,
+        ghost_patch: dict[str, Any],
+        fast_model: str,
+        ws_send: WsSendFn,
+    ) -> bool:
+        """WebSocket uzerinden snapshot ister ve FAST model ile gorsel dogrulama yapar."""
+        snapshot_reply = await ws_send(
+            {
+                "type": "request_snapshot",
+                "patchId": ghost_patch["patchId"],
+                "correlationId": cid,
+            }
+        )
+        snapshot_b64: str | None = None
+        if isinstance(snapshot_reply, str) and snapshot_reply.strip():
+            snapshot_b64 = snapshot_reply.strip()
+        elif isinstance(snapshot_reply, dict):
+            raw = snapshot_reply.get("snapshotBase64")
+            if isinstance(raw, str) and raw.strip():
+                snapshot_b64 = raw.strip()
+
+        if not snapshot_b64:
+            return False
+
+        verify_ok = True
+        verify_notes = "Gorsel dogrulama tamamlandi."
+        start = time.perf_counter()
+        try:
+            verify_resp = await self._proxy_client.chat_completions(
+                [
+                    {"role": "system", "content": _VERIFY_SYSTEM_PROMPT},
+                    {
+                        "role": "user",
+                        "content": [
+                            {
+                                "type": "text",
+                                "text": f"Yama ozeti: {ghost_patch['summary']}",
+                            },
+                            {
+                                "type": "image_url",
+                                "image_url": {"url": to_image_data_uri(snapshot_b64)},
+                            },
+                        ],
+                    },
+                ],
+                model=fast_model,
+            )
+            elapsed_ms = (time.perf_counter() - start) * 1000.0
+            await self._log_ai_fallback(
+                cid=cid,
+                model_name=fast_model,
+                task_type="visual_verify",
+                prompt_summary=ghost_patch["summary"],
+                latency_ms=elapsed_ms,
+                success=True,
+            )
+            choices = verify_resp.get("choices") or []
+            if choices and isinstance(choices[0], dict):
+                raw_txt = str(choices[0].get("message", {}).get("content") or "").strip()
+                if raw_txt:
+                    try:
+                        parsed = json.loads(raw_txt)
+                        if isinstance(parsed, dict):
+                            verify_ok = bool(parsed.get("ok", True))
+                            verify_notes = str(parsed.get("notes") or verify_notes)
+                    except ValueError:
+                        verify_notes = raw_txt[:300]
+        except ProviderError as exc:
+            verify_ok = False
+            verify_notes = redact_secrets(str(exc))
+
+        await ws_send(
+            {
+                "type": "verification_result",
+                "patchId": ghost_patch["patchId"],
+                "ok": verify_ok,
+                "notes": verify_notes,
+                "modelUsed": fast_model,
+                "correlationId": cid,
+            }
+        )
+        return True
+
+    @trace_call()
+    async def run_turn(
+        self,
+        *,
+        project_id: str,
+        message: str,
+        scene_json: dict[str, Any] | None = None,
+        snapshot_base64: str | None = None,
+        deep_think: bool = False,
+        model_overrides: dict[str, str] | None = None,
+        ws_send: WsSendFn | None = None,
+    ) -> dict[str, Any]:
+        """Tek bir tasarim konusma turunu calistirir ve GhostPatch uretir."""
+        cid = get_correlation_id()
+        safe_scene = scene_json or {"id": project_id, "layers": []}
+        layers = safe_scene.get("layers") if isinstance(safe_scene.get("layers"), list) else []
+        layer_count = len(layers)
+        gears = self._resolve_gear_models(model_overrides)
+
+        if ws_send is not None:
+            await ws_send(
+                {
+                    "type": "step_progress",
+                    "step": "intent_check",
+                    "model": gears["light"],
+                    "correlationId": cid,
+                }
+            )
+
+        intent_info = await self._classify_intent(
+            message=message,
+            layer_count=layer_count,
+            light_model=gears["light"],
+        )
+        selected_model = self._select_execution_model(
+            gears=gears,
+            layer_count=layer_count,
+            deep_think=deep_think,
+            intent_info=intent_info,
+        )
+
+        if ws_send is not None:
+            await ws_send(
+                {
+                    "type": "step_progress",
+                    "step": "orchestrating",
+                    "model": selected_model,
+                    "correlationId": cid,
+                }
+            )
+
+        scene_summary = json.dumps(
+            {
+                "projectId": project_id,
+                "mode": safe_scene.get("mode", "free"),
+                "width": safe_scene.get("width", 1920),
+                "height": safe_scene.get("height", 1080),
+                "layerCount": layer_count,
+                "layers": [
+                    {
+                        "id": lyr.get("id"),
+                        "name": lyr.get("name"),
+                        "type": lyr.get("type"),
+                        "semanticRole": lyr.get("semanticRole"),
+                    }
+                    for lyr in layers[:30]
+                    if isinstance(lyr, dict)
+                ],
+            },
+            ensure_ascii=False,
+        )
+        user_text = f"Sahne Ozeti:\n{scene_summary}\n\nKullanici Istegi:\n{message}"
+        user_content: str | list[dict[str, Any]]
+        if snapshot_base64 and snapshot_base64.strip():
+            user_content = [
+                {"type": "text", "text": user_text},
+                {
+                    "type": "image_url",
+                    "image_url": {"url": to_image_data_uri(snapshot_base64)},
+                },
+            ]
+        else:
+            user_content = user_text
+
+        start = time.perf_counter()
+        completion = await self._proxy_client.chat_completions(
+            [
+                {"role": "system", "content": _DIRECTOR_SYSTEM_PROMPT},
+                {"role": "user", "content": user_content},
+            ],
+            tools=to_openai_tools(),
+            model=selected_model,
+        )
+        elapsed_ms = (time.perf_counter() - start) * 1000.0
+        await self._log_ai_fallback(
+            cid=cid,
+            model_name=selected_model,
+            task_type="orchestrator_turn",
+            prompt_summary=message,
+            latency_ms=elapsed_ms,
+            success=True,
+        )
+
+        reply, commands, summary, rationale = parse_completion_response(completion)
+        ghost_patch: dict[str, Any] | None = None
+        if commands:
+            ghost_patch = build_ghost_patch(commands, summary=summary, rationale=rationale)
+
+        if not reply:
+            reply = (
+                f"{summary} ({len(commands)} komut)"
+                if ghost_patch
+                else "Tasarim onerisi hazirlandi."
+            )
+
+        executed_verification = False
+        if ghost_patch is not None and ws_send is not None:
+            await ws_send(
+                {
+                    "type": "ghost_patch",
+                    "patch": ghost_patch,
+                    "correlationId": cid,
+                }
+            )
+            executed_verification = await self._run_visual_verification(
+                cid=cid,
+                ghost_patch=ghost_patch,
+                fast_model=gears["fast"],
+                ws_send=ws_send,
+            )
+
+        if self._log_repo is not None:
+            await self._log_repo.write_system_log(
+                correlation_id=cid,
+                event_code="AGENT_TURN_COMPLETED",
+                message=redact_secrets(f"Orchestrator turn completed using {selected_model}"),
+                source="agent",
+                extra={
+                    "projectId": project_id,
+                    "modelUsed": selected_model,
+                    "layerCount": layer_count,
+                    "hasGhostPatch": ghost_patch is not None,
+                    "executedVerification": executed_verification,
+                },
+            )
+
+        return {
+            "reply": redact_secrets(reply),
+            "ghostPatch": ghost_patch,
+            "executedVerification": executed_verification,
+            "modelUsed": selected_model,
+            "correlationId": cid,
+        }

@@ -1,0 +1,156 @@
+import { create } from 'zustand';
+import type { CommandPayload, GhostPatch } from '@otoresim/shared-schema';
+import type { RegionBox } from '../engine/tools/RegionAskTool.js';
+import type { WsStatus } from '../services/wsClient.js';
+
+export type AgentChatRole = 'user' | 'assistant' | 'system';
+
+export interface AgentChatMessage {
+  id: string;
+  role: AgentChatRole;
+  content: string;
+  modelUsed?: string;
+  timestamp: string;
+  ghostPatchId?: string;
+}
+
+export type PendingPatchStatus = 'pending' | 'accepted' | 'rejected';
+
+export interface PendingGhostPatchView {
+  patchId: string;
+  summary: string;
+  rationale: string;
+  commands: CommandPayload[];
+  status: PendingPatchStatus;
+  approvedByVlm?: boolean;
+  critique?: string;
+}
+
+export interface RegionQaResult {
+  question: string;
+  answer: string;
+  modelUsed: string;
+  suggestedPatch?: GhostPatch | PendingGhostPatchView | null;
+  regionBox: RegionBox;
+}
+
+export type NewAgentChatMessage = Omit<AgentChatMessage, 'id' | 'timestamp'> & {
+  id?: string;
+  timestamp?: string;
+};
+
+export interface AgentStoreState {
+  messages: AgentChatMessage[];
+  pendingPatch: PendingGhostPatchView | null;
+  qaResult: RegionQaResult | null;
+  deepThink: boolean;
+  isLoading: boolean;
+  progressStage: string | null;
+  progressPercent: number;
+  wsStatus: WsStatus;
+  lastError: string | null;
+
+  addMessage: (message: NewAgentChatMessage) => AgentChatMessage;
+  setPendingPatch: (patch: PendingGhostPatchView | null) => void;
+  clearPendingPatch: () => void;
+  setQaResult: (result: RegionQaResult | null) => void;
+  setDeepThink: (enabled: boolean) => void;
+  setLoading: (loading: boolean) => void;
+  setProgress: (stage: string | null, percent?: number) => void;
+  setWsStatus: (status: WsStatus) => void;
+  setError: (error: string | null) => void;
+  reset: () => void;
+}
+
+function createMessageId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `msg-${crypto.randomUUID()}`;
+  }
+  return `msg-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function clampPercent(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  return Math.max(0, Math.min(100, Math.round(value)));
+}
+
+const INITIAL_AGENT_STATE = {
+  messages: [] as AgentChatMessage[],
+  pendingPatch: null as PendingGhostPatchView | null,
+  qaResult: null as RegionQaResult | null,
+  deepThink: false,
+  isLoading: false,
+  progressStage: null as string | null,
+  progressPercent: 0,
+  wsStatus: 'disconnected' as WsStatus,
+  lastError: null as string | null,
+};
+
+export const useAgentStore = create<AgentStoreState>()((set) => ({
+  ...INITIAL_AGENT_STATE,
+
+  addMessage: (incoming) => {
+    const created: AgentChatMessage = {
+      id: incoming.id ?? createMessageId(),
+      role: incoming.role,
+      content: incoming.content,
+      timestamp: incoming.timestamp ?? new Date().toISOString(),
+      ...(incoming.modelUsed !== undefined ? { modelUsed: incoming.modelUsed } : {}),
+      ...(incoming.ghostPatchId !== undefined ? { ghostPatchId: incoming.ghostPatchId } : {}),
+    };
+    set((state) => ({
+      messages: [...state.messages, created],
+    }));
+    return created;
+  },
+
+  setPendingPatch: (patch) => {
+    set({ pendingPatch: patch });
+  },
+
+  clearPendingPatch: () => {
+    set({ pendingPatch: null });
+  },
+
+  setQaResult: (result) => {
+    set({ qaResult: result });
+  },
+
+  setDeepThink: (enabled) => {
+    set({ deepThink: Boolean(enabled) });
+  },
+
+  setLoading: (loading) => {
+    const next = Boolean(loading);
+    set(
+      next
+        ? { isLoading: true, lastError: null }
+        : { isLoading: false, progressStage: null, progressPercent: 0 },
+    );
+  },
+
+  setProgress: (stage, percent) => {
+    set((state) => ({
+      progressStage: stage,
+      progressPercent: percent !== undefined ? clampPercent(percent) : state.progressPercent,
+    }));
+  },
+
+  setWsStatus: (status) => {
+    set({ wsStatus: status });
+  },
+
+  setError: (error) => {
+    set({
+      lastError: error,
+      ...(error ? { isLoading: false, progressStage: null, progressPercent: 0 } : {}),
+    });
+  },
+
+  reset: () => {
+    set({
+      ...INITIAL_AGENT_STATE,
+      messages: [],
+    });
+  },
+}));
