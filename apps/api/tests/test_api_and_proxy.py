@@ -128,6 +128,8 @@ async def test_health_and_logs_endpoints(db_session_factory, monkeypatch) -> Non
         models_resp = await ac.get("/api/models")
         assert models_resp.status_code == 200
         models_json = models_resp.json()
-        assert models_json["roles"]["heavy"] == "gemini-4-hydrogen-xhigh"
-        assert models_json["roles"]["vlm"] == "gemini-4-neon-medium"
+        assert models_json["roles"]["fast"] == "gemini-3.8-flash-tiered"
+        assert models_json["roles"]["smart"] == "gemini-4-neon-medium"
+        assert models_json["roles"]["expert"] == "gemini-4-hydrogen-tiered-high"
+        assert all("carbon" not in m.lower() for m in models_json["roles"].values())
         assert "gemini-4-hydrogen-xhigh" in models_json["availableModels"]

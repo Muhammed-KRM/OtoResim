@@ -2,7 +2,7 @@
 
 > [!IMPORTANT]
 > **Doküman Kimliği ve Mühendislik Statüsü:**
-> Bu doküman, **OtoResim** projesinin sıfırdan profesyonel ürün seviyesine inşası için hazırlanmış **ana mühendislik şartnamesi, veri sözleşmesi ve adım adım uygulama planıdır**. Aralık 2026 tarihli doğrulanmış paket/model sürümlerine, yerel **`localhost:8045` Antigravity Proxy (Gemini 4 Hydrogen / Neon / Carbon + Nano Banana 2)** altyapısına, **`GTX 1650 (4 GB VRAM)` + `16 GB RAM`** donanım bütçesine ve çoklu platform (`Web PWA + Tauri 2`) hedeflerine göre kalibre edilmiştir.
+> Bu doküman, **OtoResim** projesinin sıfırdan profesyonel ürün seviyesine inşası için hazırlanmış **ana mühendislik şartnamesi, veri sözleşmesi ve adım adım uygulama planıdır**. Aralık 2026 tarihli doğrulanmış paket/model sürümlerine, yerel **`localhost:8045` Antigravity Proxy (3 Vitesli Hızlı/Ekonomik Mimari: `%85 gemini-3.8-flash-tiered` + `%12 gemini-4-neon-medium` + `<%3 gemini-4-hydrogen-tiered-high` + `gemini-3.1-flash-image`, `Carbon` varsayılan kapalı)** altyapısına, **`GTX 1650 (4 GB VRAM)` + `16 GB RAM`** donanım bütçesine ve çoklu platform (`Web PWA + Tauri 2`) hedeflerine göre kalibre edilmiştir.
 
 | Özellik | Değer |
 | :--- | :--- |
@@ -181,20 +181,20 @@ Tasarım dili **Adobe Photoshop yerleşimi + `OtoEdit` koyu obsidyen (`#111318`,
 
 ---
 
-### 2.4. Uygulama İçi AI Modelleri (`localhost:8045` Antigravity Proxy Rol Tablosu)
+### 2.4. Uygulama İçi AI Modelleri (`localhost:8045` Antigravity Proxy — 3 Vitesli Hızlı/Ekonomik Mimari)
 
 > [!IMPORTANT]
-> **Geliştirme Modelleri vs Uygulama İçi Modeller Ayrımı:**
-> Bu tablodaki modeller, **`OtoResim` uygulaması çalışırken** arka ucun (`apps/api`) sizin **`http://127.0.0.1:8045` Antigravity Proxy** kapınızdan çağıracağı runtime modelleridir. Hiçbiri koda sabitlenmez; uygulama açılışta `GET /v1/models` ile Proxy'deki aktif modelleri listeler ve kullanıcı **Ayarlar** panelinden her rol için modeli değiştirebilir.
+> **Geliştirme Modelleri vs Uygulama İçi Modeller Ayrımı & `Carbon` Kuralı:**
+> Bu tablodaki modeller, **`OtoResim` uygulaması çalışırken** arka ucun (`apps/api`) sizin **`http://127.0.0.1:8045` Antigravity Proxy** kapınızdan çağıracağı runtime modelleridir. `OtoEdit` tecrübesinde doğrulandığı üzere rutin işlerin **~%80–85'i** `gemini-3.8-flash-tiered` ile 1–2 saniyede çözülür. **Pahalı ve yavaş olan `Carbon` modelleri hiçbir otomatik akışta varsayılan olarak çağrılmaz** (yalnızca Ayarlar menüsünde elle seçilebilir opsiyon olarak listelenir). Tüm roller açılışta `GET /v1/models` ile keşfedilir ve Ayarlar panelinden değiştirilebilir.
 
-| Uygulama İçi Görev Rolü | `.env` Ayar Değişkeni | Varsayılan Proxy Modeli (Aralık 2026) | Alternatif / Yedek Proxy Modelleri | Ne Zaman Çağrılır? |
-| :--- | :--- | :--- | :--- | :--- |
-| **Ağır Tasarım & Vektör Mimarı (`HEAVY`)** | `ANTIGRAVITY_HEAVY_MODEL` | **`gemini-4-hydrogen-xhigh`** | `gemini-4-neon-xhigh`, `claude-opus-5-5` | Karmaşık çok katmanlı Logo SVG/Bezier kodu üretimi, zorlu sahne kompozisyon planı, tasarım teorisi sentezi. |
-| **AI Yönetmen & Araç Orkestratörü (`PLANNER`)** | `ANTIGRAVITY_PLANNER_MODEL` | **`gemini-4-hydrogen-tiered-high`** | `gemini-4-hydrogen-medium` | `Observe -> Plan -> Command -> Verify` döngüsü, çok adımlı MCP tool seçimi, `GhostPatch` üretimi ve doğrulama. |
-| **Hızlı VLM, Görsel Q&A & Katman Analizi (`VLM`)** | `ANTIGRAVITY_VLM_MODEL` | **`gemini-4-neon-medium`** | `gemini-4-hydrogen-medium` | `Q` aracı bölgesel görsel soru-cevap, `Extract–Erase–Complete` derinlik sıralaması, hızlı düzenleme komutları. |
-| **Hafif Niyet & Etiket Ön-Kontrol (`LIGHT`)** | `ANTIGRAVITY_LIGHT_MODEL` | **`gemini-4-carbon-low`** | `gemini-3.5-flash-lite` | Kullanıcı mesajının basit shop komutu mu yoksa üretken AI mı gerektirdiğini milisaniyede sınıflandırma. |
-| **Arama Destekli Referans (`SEARCH`)** | `ANTIGRAVITY_SEARCH_MODEL` | **`gemini-4-hydrogen-sonar`** | *(Opsiyonel)* | Güncel tasarım trendleri, font eşleşmesi veya görsel stil referansı gerektiğinde. |
-| **Üretken Görsel, AI Işık & Lokal Inpaint (`IMAGE`)** | `ANTIGRAVITY_IMAGE_MODEL` | **`gemini-3.1-flash-image`** *(Nano Banana 2)* | `gemini-2.5-flash-image` *(yedek)* | Renk kodlu eskizden obje üretimi, 2-görselli sahne relighting, `1.6x` el-kılıç kırp-oturt inpaint, karmaşık boşluk tamamlama. |
+| Vites / Görev Rolü | Trafik Payı & Hız | `.env` Ayar Değişkeni | Varsayılan Proxy Modeli | Alternatif / Yedek | Ne Zaman Çağrılır? |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **Vites 1 — Ana Hızlı Motor (`FAST`)** | **~%80–85** *(1–2 sn)* | `ANTIGRAVITY_FAST_MODEL` | **`gemini-3.8-flash-tiered`** | `gemini-3-flash` | AI Yönetmen sohbeti, rutin 1–2 adımlı MCP komutları, `renderSnapshot()` doğrulama, düz foto katman/derinlik listesi, hızlı `Q` soru-cevap, kapak başlıkları, poz eskizi. |
+| **Vites 1B — Ultra Hafif Ön-Kontrol (`LIGHT`)** | *(<1 sn)* | `ANTIGRAVITY_LIGHT_MODEL` | **`gemini-3.5-flash-lite`** | `gemini-3.8-flash-tiered` | Mesajın sadece shop komutu mu yoksa üretken AI mı gerektirdiğini anlık sınıflandırma. |
+| **Vites 2 — Dengeli Akıllı Tasarım (`SMART`)** | **~%10–15** *(3–6 sn)* | `ANTIGRAVITY_SMART_MODEL` | **`gemini-4-neon-medium`** | `gemini-4-hydrogen-medium` | 5+ katmanlı karmaşık sahne/kompozisyon planı, `Q` aracında derin sanat/ışık eleştirisi, Logo tasarım teorisi kombinleme. |
+| **Vites 3 — Nadir Uzman Vektör/Derin (`EXPERT`)** | **<%5** *(Yalnızca özel)* | `ANTIGRAVITY_EXPERT_MODEL` | **`gemini-4-hydrogen-tiered-high`** | `gemini-4-hydrogen-xhigh`, `gemini-4-neon-xhigh` | **Yalnızca 2 yerde çağrılır:** (1) Logo Stüdyosu'nda sıfırdan çok katmanlı matematiksel `<svg>`/Bezier kodu üretirken, (2) Kullanıcı sohbette **"🧠 Derin Düşün"** düğmesini elle açtığında. |
+| **Arama Destekli Referans (`SEARCH`)** | *(Opsiyonel)* | `ANTIGRAVITY_SEARCH_MODEL` | **`gemini-4-hydrogen-sonar`** | *(Kapalı olabilir)* | Güncel tasarım trendi veya stil referansı istendiğinde. |
+| **Üretken Görsel, AI Işık & Lokal Inpaint (`IMAGE`)** | *(Görsel işler)* | `ANTIGRAVITY_IMAGE_MODEL` | **`gemini-3.1-flash-image`** *(Nano Banana 2)* | `gemini-2.5-flash-image` *(yedek)* | Renk kodlu eskizden obje üretimi, 2-görselli AI relighting, `1.6x` el-kılıç kırp-oturt inpaint, karmaşık boşluk tamamlama. |
 
 *(İstemci içinde ücretsiz çalışan `Transformers.js 4.3` `RMBG-1.4` ve `VTracer WASM` ise Proxy kotası bile harcamadan cihazda `\$0` çalışır.)*
 
@@ -225,7 +225,7 @@ flowchart TD
     API --> DET["7. Deterministik Goruntu Motoru<br/>(OpenCV 5.1 PatchMatch/Inpaint + CIE-LAB + 1.6x Alpha Stitch)"]
     API --> INFRA["8. Soyut Altyapi Arayuzleri<br/>(AssetStorage / CacheProvider / JobQueue)"]
     API --> DB["9. PostgreSQL 16 (Docker, JSONB/MVCC @ 5439)<br/>9 Tablo + 5'li Gozlemlenebilirlik<br/>*Tauri Cevrimdisi Yedek: SQLite WAL*"]
-    ORCH <-->|"Rol Bazli Proxy (/v1 & /v1beta)<br/>Hydrogen / Neon / Carbon + Nano Banana 2"| PROXY["10. Antigravity Proxy API<br/>(http://127.0.0.1:8045 — $0 Ek Maliyet)"]
+    ORCH <-->|"3 Vitesli Proxy (/v1 & /v1beta)<br/>%85 3.8-flash-tiered · %12 neon-med · <%3 hydrogen-high + Nano Banana 2"| PROXY["10. Antigravity Proxy API<br/>(http://127.0.0.1:8045 — $0 Ek Maliyet)"]
 ```
 
 #### Uçtan Uca "Yönetmen AI" ve Görsel Doğrulama Akışı (`Observe -> Plan -> Command -> Verify`)
@@ -242,12 +242,12 @@ sequenceDiagram
     U->>S: Q Araci ile bolge secer + "Buradaki yaziyi eg ve isigi uydur"
     S->>WS: global_png + crop_png + scene_json + X-Correlation-ID
     WS->>DB: @trace_call -> function_trace_logs + system_logs
-    WS->>A: Niyet siniflandirma (LIGHT: gemini-4-carbon-low)
-    A->>P: VLM + MCP Tool cagirisi (PLANNER: gemini-4-hydrogen-tiered-high)
+    WS->>A: Niyet siniflandirma (LIGHT: gemini-3.5-flash-lite)
+    A->>P: VLM + MCP Tool cagirisi (FAST: gemini-3.8-flash-tiered / karmasiksa SMART: gemini-4-neon-medium)
     P-->>A: tool_calls: [text.warp_edge, relight.live_apply]
     A-->>S: GhostPatch (pending komut listesi)
     S-->>U: Hayalet onizleme gosterir + renderSnapshot() PNG doner
-    A->>P: Snapshot dogrulama (VLM: gemini-4-neon-medium)
+    A->>P: Snapshot dogrulama (FAST: gemini-3.8-flash-tiered)
     P-->>A: "Kontrast ve kavis basarili, tasma yok"
     U->>S: "Uygula" butonuna basar -> CommandBus kalici uygular
     S->>WS: command_audit_logs (actor=ai_agent, hash_before->after)
@@ -263,7 +263,7 @@ sequenceDiagram
 
 ```text
 OtoResim/
-├── .env.example                                  # [FAZ 0 - MEVCUT] Proxy URL/Key, rol bazli Hydrogen/Neon/Carbon model adlari, DATABASE_URL, Storage/Cache/Queue bayraklari
+├── .env.example                                  # [FAZ 0 - MEVCUT] Proxy URL/Key, 3 Vitesli model rolleri (FAST/LIGHT/SMART/EXPERT/IMAGE), DATABASE_URL, Storage/Cache/Queue bayraklari
 ├── .gitignore                                    # [FAZ 0 - MEVCUT] node_modules, .venv, data/, .env, dist, *.db haric tutma
 ├── docker-compose.yml                            # [FAZ 0 - MEVCUT] Varsayilan tek postgres:16-alpine (@ 5439); profiles:["saas"] altinda redis (@ 6389) & minio (@ 9030)
 ├── package.json                                  # [FAZ 0 - MEVCUT] npm workspaces (packages/*, apps/web)
@@ -366,7 +366,7 @@ OtoResim/
 │       │   ├── env.py                            # [FAZ 0 - MEVCUT] Async PostgreSQL/SQLite migration runner
 │       │   └── versions/0001_initial_schema.py   # [FAZ 0 - MEVCUT] 9 tablolu ilk sema gocu
 │       ├── main.py                               # [FAZ 0 - MEVCUT] CORS, Correlation-ID middleware, global hata yakalayici
-│       ├── config.py                             # [FAZ 0 - MEVCUT] Rol bazli Proxy model ayarlari (HEAVY/PLANNER/VLM/LIGHT/SEARCH/IMAGE)
+│       ├── config.py                             # [FAZ 0 - MEVCUT] 3 Vitesli Proxy model rolleri (FAST/LIGHT/SMART/EXPERT/SEARCH/IMAGE)
 │       ├── core/
 │       │   ├── exceptions.py                     # [FAZ 0 - MEVCUT] Domain hata siniflari
 │       │   ├── security.py                       # [FAZ 0 - MEVCUT] redact_secrets, base64 ozetleme, Path Traversal engeli, MIME kontrolu
@@ -392,7 +392,7 @@ OtoResim/
 │       │   └── layer_decomposer.py               # [FAZ 3] Extract-Erase-Complete orkestratoru
 │       ├── agent/
 │       │   ├── mcp_tools.py                      # [FAZ 2] CommandSpec <-> MCP 2.3 Tool sema donusturucu
-│       │   ├── orchestrator.py                   # [FAZ 2] Observe->Plan->Command->Verify dongusu (LIGHT/PLANNER/VLM rol secimi)
+│       │   ├── orchestrator.py                   # [FAZ 2] Observe->Plan->Command->Verify dongusu (3 vitesli FAST/SMART/EXPERT secimi)
 │       │   ├── visual_qa.py                      # [FAZ 2] Q araci analizcisi (global + kirpim + Scene JSON -> oneriler + komutlar)
 │       │   └── design_theory.py                  # [FAZ 5] Logo Teori Bilgi Tabani (60-30-10, harmoniler, Gestalt, ornek kartlar)
 │       ├── routers/
@@ -452,7 +452,7 @@ interface LayerNode {
 | Metot & Yol | Faz | İstek Yükü (`Request`) | Yanıt Yükü (`Response`) |
 | :--- | :--- | :--- | :--- |
 | `GET /api/health` | `0` | — | `{status, database, dbConnected, proxyReachable}` |
-| `GET /api/models` | `0/2` | — | `{proxyReachable, roles: {heavy, planner, vlm, light, search, image}, availableModels[]}` |
+| `GET /api/models` | `0/2` | — | `{proxyReachable, roles: {fast, light, smart, expert, search, image}, availableModels[]}` |
 | `POST /api/logs/client-error` | `0` | `{error_type, message, stack_trace, context_vars}` | `{id, correlationId, status: "recorded"}` |
 | `GET /api/logs/recent?limit=25` | `0` | — | `{systemLogs[], functionTraces[], errorLogs[]}` |
 | `POST /api/projects` | `1` | `{name, mode, width, height, scene_json}` | `{id, name, version, updated_at}` |
@@ -566,7 +566,7 @@ Veritabanı motoru `PostgreSQL 16` (`asyncpg 0.32` havuzu, `pool_size=10, max_ov
 
 > [!IMPORTANT]
 > **Geliştirme Modelleri ile Uygulama İçi Proxy Modelleri Karıştırılmamalıdır:**
-> - **Uygulama içi (`apps/api`):** Bölüm 2.4'teki gibi kullanıcının `8045` Proxy'sinden `gemini-4-hydrogen-*`, `gemini-4-neon-*`, `gemini-4-carbon-*` ve `gemini-3.1-flash-image` çağrılır.
+> - **Uygulama içi (`apps/api`):** Bölüm 2.4'teki 3 Vitesli yapıya göre ~%85 işler `gemini-3.8-flash-tiered` (hızlı), karmaşık eleştiriler `gemini-4-neon-medium`, yalnızca Logo SVG/özel derin mod `gemini-4-hydrogen-tiered-high` ve görsel işler `gemini-3.1-flash-image` ile çözülür (`Carbon` otomatik akışta kapalıdır).
 > - **Geliştirme sırasında (`invoke_subagent`):** Kod yazan, test yazan, mimari kuran veya birleştirme (`merge`) yapan **HİÇBİR geliştirme alt ajanında `flash` veya `flash_lite` kullanılmaz!** Tüm geliştirme işleri yalnızca **`inherit`** *(kullanıcının o an seçtiği güçlü Hydrogen / Carbon / Neon modeli)* veya **`pro`** *(en yüksek akıl yürütme seviyesi)* ile yürütülür.
 
 | Geliştirme İş Tipi | Zorunlu Sub-Ajan Modeli | Çalışma Alanı (`Workspace`) | Açıklama |
@@ -593,7 +593,7 @@ Veritabanı motoru `PostgreSQL 16` (`asyncpg 0.32` havuzu, `pool_size=10, max_ov
 | :--- | :--- | :--- | :--- |
 | **Faz 0** | Monorepo, Docker `PostgreSQL 16`, Alembic, Soyut `infra/*`, 5'li Loglama, Proxy İstemci | İzole temel & test kapısı (`pytest 9/9`, `vitest 4/4`) | **✅ TAMAMLANDI (`d104cad`)** |
 | **Faz 1** | `CanvasKit 0.42` Skia Tuval, Bezier/Boolean, Eğri Metin, `CommandBus`, Photoshop UI | 60 FPS çok katmanlı deterministik editör + `project_router` | `Sıradaki İlk İş` |
-| **Faz 2** | **İlk Uçtan Uca Canlı Akış:** Proxy `PLANNER/VLM`, `MCP 2.3`, `GhostPreview`, `RMBG` Dekupe, `Q` Q&A | **Görsel ver -> AI okusun -> Komutla editlesin -> Katmanlı göster** | `Planlı` |
+| **Faz 2** | **İlk Uçtan Uca Canlı Akış:** `FAST/SMART` Proxy, `MCP 2.3`, `GhostPreview`, `RMBG` Dekupe, `Q` Q&A | **Görsel ver -> AI okusun -> Komutla editlesin -> Katmanlı göster** | `Planlı` |
 | **Faz 3** | Renk Kodlu Eskiz (`K`), 2 Kademeli Işık Uyumu (`SkSL/CIE-LAB` + `Nano Banana 2`), `Extract–Erase–Complete` | Kırmızı/yeşil eskizden katman üretimi + düz foto ayırıcı | `Planlı` |
 | **Faz 4** | `.PSD` (`ag-psd 34.2`) Gidiş-Dönüş, `< 2 MB` Export & **Video Kapak Resmi Modu** | 8 katmanlı kapak stüdyosu + gerçek `.psd` aç/kaydet | `Planlı` |
 | **Faz 5** | **Logo Stüdyosu Modu** (Tasarım Teorisi Bilgi Motoru + `VTracer` + Çok Katmanlı SVG) | Etiketli örnek kartlar, stil kombinleyici & eğilebilir SVG logo | `Planlı` |
@@ -607,7 +607,7 @@ Veritabanı motoru `PostgreSQL 16` (`asyncpg 0.32` havuzu, `pool_size=10, max_ov
 - **Tamamlanan Çıktılar:**
   - `docker-compose.yml` (`otoresim-dev-postgres` @ `127.0.0.1:5439`), izole Python `3.12.16` `.venv`, `alembic` `0001_initial_schema` (9 tablo + `alembic_version`), `packages/shared-schema`, `apps/web` iskeleti, `infra/{storage,cache,queue}.py`, `AntigravityProxyClient`, `LogRepository`, `@trace_call`, `health_router` ve `logs_router`.
   - GitHub `origin` (`https://github.com/Muhammed-KRM/OtoResim.git`) bağlandı ve `main` (`d104cad`) push edildi.
-  - Bu revizyonla `config.py` & `AntigravityProxyClient` kullanıcının Aralık 2026 **Hydrogen / Neon / Carbon + Nano Banana 2** rol tablosuna ve canlı `/v1/models` keşfine güncellenir.
+  - Bu revizyonla `config.py` & `AntigravityProxyClient` kullanıcının `OtoEdit` tecrübesiyle uyumlu **3 Vitesli Hızlı/Ekonomik Proxy Yapısına** (`gemini-3.8-flash-tiered` / `gemini-4-neon-medium` / `gemini-4-hydrogen-tiered-high` + `gemini-3.1-flash-image`) ve canlı `/v1/models` keşfine güncellenir.
 
 ---
 
@@ -687,10 +687,10 @@ Veritabanı motoru `PostgreSQL 16` (`asyncpg 0.32` havuzu, `pool_size=10, max_ov
              ws_send: Callable[[dict[str, Any]], Awaitable[None]],
          ) -> GhostPatchResult: ...
      ```
-     - **Rol Seçimi:** Önce `LIGHT` (`gemini-4-carbon-low`) ile niyet sınar -> karmaşık tasarım/komutsa `PLANNER` (`gemini-4-hydrogen-tiered-high`) ile `tool_calls` üretir -> `GhostPatch` WebSocket üzerinden önizlemeye gönderilir -> frontend `renderSnapshot()` geri yollar -> `VLM` (`gemini-4-neon-medium`) *"yazı taştı mı, kontrast yeterli mi?"* diye denetleyip onaylar.
+     - **3 Vitesli Rol Seçimi:** Önce `LIGHT` (`gemini-3.5-flash-lite`) ile niyet sınar -> rutin komutların ~%85'ini `FAST` (`gemini-3.8-flash-tiered`) ile 1–2 sn'de üretir; yalnızca 5+ katmanlı karmaşık kompozisyonlarda `SMART` (`gemini-4-neon-medium`) veya kullanıcı elle **"🧠 Derin Düşün"** açtığında `EXPERT` (`gemini-4-hydrogen-tiered-high`) devreye girer -> `GhostPatch` önizlemeye gider -> `renderSnapshot()` geri gelir -> `FAST` (`gemini-3.8-flash-tiered`) *"yazı taştı mı?"* diye hızlıca doğrular.
   4. **2.4. Görsel Q&A (`RegionAskTool.ts` + `agent/visual_qa.py`):**
      - Kullanıcı `Q` aracıyla tuvalde dikdörtgen seçtiğinde 3 veri paketlenir: `(1) globalPngB64 (max 1024px)`, `(2) cropPngB64 (seçili alan %100 çözünürlük)`, `(3) regionLayersJson`.
-     - `VisualQAService.analyze_region(...)` `gemini-4-neon-medium` (karmaşık eleştiride `gemini-4-hydrogen-xhigh`) ile hem yanıt hem de istenirse **`Uygula`** butonuna basınca çalışacak `GhostPatch` üretir.
+     - `VisualQAService.analyze_region(...)` hızlı sorularda `FAST` (`gemini-3.8-flash-tiered`), detaylı ışık/sanat eleştirisinde `SMART` (`gemini-4-neon-medium`) ile hem yanıt hem de istenirse **`Uygula`** butonuna basınca çalışacak `GhostPatch` üretir.
 
 * **Faz 2 Çıkış Kapısı:** `T11..T15` testleri yeşil + canlı uçtan uca senaryo (görsel yükle -> `Q` ile sor -> AI komutla düzenle -> katmanlı görüntüle -> `command_audit_logs` doğrula) -> `faz2-raporu.md` + `DURUM_VE_DEVIR.md` (`Devir #003`) + `git commit & push`.
 
@@ -713,7 +713,7 @@ Veritabanı motoru `PostgreSQL 16` (`asyncpg 0.32` havuzu, `pool_size=10, max_ov
      - **Kademe 1 (`LiveRelightShader.ts` + `deterministic_relight.py`):** Arka planın hedef `bbox` bölgesinden medyan `CIE-LAB` (`L*, a*, b*`) sıcaklığı çıkarılır; SkSL shader veya OpenCV ile ön katmana renk sıcaklığı transferi + `light_angle_deg` yönünden `Rim Light` + altına `Multiply` temas gölgesi uygulanır (**0 ms, \$0**).
      - **Kademe 2 (AI Relighting — `gemini-3.1-flash-image`):** Arka plan + ön nesne birlikte Proxy'ye gider; dönen görselden nesnenin orijinal alfa maskesi (`alpha_channel`) ile yeniden kesim yapılır -> **fotogerçekçi ışıklandırılmış ama hâlâ ayrı taşınabilir şeffaf katman**.
   3. **3.3. Akıllı Katman Ayırıcı (`vision/layer_decomposer.py` & `deterministic_fill.py`):**
-     - **Adım A (VLM Planlama — `VLM: gemini-4-neon-medium`):** Fotoğraftaki nesneleri önden arkaya (`z-index`) listeler (`text`, `foreground_object`, `person`, `midground`, `background`).
+     - **Adım A (VLM Planlama — `FAST: gemini-3.8-flash-tiered`):** Fotoğraftaki nesneleri önden arkaya (`z-index`) listeler (`text`, `foreground_object`, `person`, `midground`, `background`).
      - **Adım B (Orijinal Piksel Kesimi):** Her nesne orijinal pikselinden kesilir (`%100` doku koruması); `text` adayları OCR/renk/font tahminiyle gerçek düzenlenebilir `TextLayer` olarak oluşturulur.
      - **Adım C (Karmaşıklık Skorlu Boşluk Tamamlama — `compute_hole_complexity(img, mask)`):**
        - Boşluk çevresindeki `24px` halkanın Laplacian kenar yoğunluğu (`edge_density`) ve HSV renk varyansı (`color_std`) hesaplanır:
@@ -749,7 +749,7 @@ Veritabanı motoru `PostgreSQL 16` (`asyncpg 0.32` havuzu, `pool_size=10, max_ov
 ### FAZ 5 — **Logo Tasarımı & Tasarım Teorisi Rehberi Modu**
 
 * **Sub-Ajan & Model Ataması:**
-  - `Branch 1 (feat/faz5-design-theory)` — **Model: `pro`**: `agent/design_theory.py` (kural motoru, renk harmonisi matematiği, çok katmanlı SVG planlayıcı `HEAVY: gemini-4-hydrogen-xhigh`).
+  - `Branch 1 (feat/faz5-design-theory)` — **Model: `pro`**: `agent/design_theory.py` (kural motoru, renk harmonisi matematiği, çok katmanlı SVG planlayıcı `EXPERT: gemini-4-hydrogen-tiered-high`).
   - `Branch 2 (feat/faz5-vtracer-logo-ui)` — **Model: `inherit`**: `vtracer.worker.ts`, `LogoStudioPanel.tsx`, `colorPaletteCommands.ts`, `vectorCommands.ts` (`DOMPurify 3.5.1`).
   - **Merge Fazı (`pro`):** Teori kataloğu, stil kombinleyici ve çok katmanlı SVG katman ayrıştırma doğrulaması.
 
@@ -759,7 +759,7 @@ Veritabanı motoru `PostgreSQL 16` (`asyncpg 0.32` havuzu, `pool_size=10, max_ov
      - **Kompozisyon & Stil Kataloğu:** `Gestalt` (yakınlık/kapanma/şekil-zemin), negatif alan, altın oran dairesel grid (`1:1.618`), tipografi eşleşmeleri ve sanat stilleri (*Minimalist Geometrik, Monogram, Emblem, Mascot, Line Art, Bauhaus*).
      - **Etiketli Örnek Kartları:** Her örnek kart hangi tekniklerin uygulandığını (*"60-30-10 + Negatif Alan + Geometrik Grid"*) açıklar; kullanıcı ister tekini seçer ister **farklı kartların renk kuralını + çerçevesini + çizgi stilini kombinler**.
   2. **5.2. Çok Katmanlı Gerçek Vektör Çıktı:**
-     - `gemini-4-hydrogen-xhigh` + deterministik SVG/Bezier üreticisi çıktıyı tek düz katman yerine 4 ayrı düzenlenebilir vektör katmanı olarak döndürür: `Dış Çerçeve` + `Ana Sembol` + `Efekt / Parlama` + `Tipografi`.
+     - `EXPERT` (`gemini-4-hydrogen-tiered-high`) + deterministik SVG/Bezier üreticisi çıktıyı tek düz katman yerine 4 ayrı düzenlenebilir vektör katmanı olarak döndürür: `Dış Çerçeve` + `Ana Sembol` + `Efekt / Parlama` + `Tipografi`.
      - Pikselli eskiz gelirse `vtracer.worker.ts` (WASM) ile anında temiz SVG yollarına çevrilir; her SVG `DOMPurify 3.5.1` süzgecinden geçer ve `A` (Düğüm Bükme) aracıyla her noktası bükülebilir.
 
 * **Faz 5 Çıkış Kapısı:** `T24..T26` testleri yeşil -> `faz5-raporu.md` + `DURUM_VE_DEVIR.md` (`Devir #006`) + `git commit & push`.
@@ -776,7 +776,7 @@ Veritabanı motoru `PostgreSQL 16` (`asyncpg 0.32` havuzu, `pool_size=10, max_ov
 * **Alt Görevler ve Algoritmik Akış:**
   1. **6.1. Renk Kodlu Poz Eskizi (`color_sketch_parser.py` uzantısı):**
      - Kullanıcı `K` aracıyla **Kırmızı = Sağ Kol yönü**, **Yeşil = Sol Kol yönü**, **Mavi = Silah/Aksesuar açısı** çizer.
-     - VLM (`PLANNER`) renkli çizimden eklem yönü tarifini çıkarıp `gemini-3.1-flash-image` ile karakteri düz arka planda üretir; `alpha_refine.py` ile şeffaf karakter katmanı olarak koyar.
+     - `FAST` (`gemini-3.8-flash-tiered`) renkli çizimden eklem yönü tarifini çıkarıp `gemini-3.1-flash-image` ile karakteri düz arka planda üretir; `alpha_refine.py` ile şeffaf karakter katmanı olarak koyar.
   2. **6.2. Ayrı Seçilebilir Aksesuar Katmanı & "Eline Oturt" (`crop_stitch.py`):**
      - Kılıç/kalkan/asâ **bağımsız şeffaf katman** (`semanticRole: "prop_sword"`) olarak üretilir; kullanıcı boyutunu ve açısını ayarlar.
      - **"Eline Oturt"** butonuna basıldığında sıfır piksel kaymalı 4 adımlı algoritma çalışır:

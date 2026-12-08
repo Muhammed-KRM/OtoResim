@@ -36,7 +36,7 @@ class AntigravityProxyClient(LLMProvider, ImageProvider):
             self._root_url = self._v1_url[:-3]
 
         self._api_key = api_key or settings.antigravity_proxy_key
-        self._vlm_model = settings.antigravity_vlm_model
+        self._vlm_model = settings.antigravity_fast_model
         self._image_model = settings.antigravity_image_model
         self._timeout = timeout_sec or settings.proxy_timeout_sec
         self._semaphore = asyncio.Semaphore(max_concurrency or settings.proxy_max_concurrency)

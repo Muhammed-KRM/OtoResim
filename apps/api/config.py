@@ -28,21 +28,21 @@ class Settings(BaseSettings):
 
     antigravity_proxy_url: str = "http://127.0.0.1:8045/v1"
     antigravity_proxy_key: str = "CHANGE_ME"
-    antigravity_heavy_model: str = "gemini-4-hydrogen-xhigh"
-    antigravity_planner_model: str = "gemini-4-hydrogen-tiered-high"
-    antigravity_vlm_model: str = "gemini-4-neon-medium"
-    antigravity_light_model: str = "gemini-4-carbon-low"
+    antigravity_fast_model: str = "gemini-3.8-flash-tiered"
+    antigravity_light_model: str = "gemini-3.5-flash-lite"
+    antigravity_smart_model: str = "gemini-4-neon-medium"
+    antigravity_expert_model: str = "gemini-4-hydrogen-tiered-high"
     antigravity_search_model: str = "gemini-4-hydrogen-sonar"
     antigravity_image_model: str = "gemini-3.1-flash-image"
 
     @property
     def model_roles(self) -> dict[str, str]:
-        """Uygulama içi görev rollerine göre aktif Proxy modellerini döndürür."""
+        """Uygulama içi 3 vitesli görev rollerine göre aktif Proxy modellerini döndürür."""
         return {
-            "heavy": self.antigravity_heavy_model,
-            "planner": self.antigravity_planner_model,
-            "vlm": self.antigravity_vlm_model,
+            "fast": self.antigravity_fast_model,
             "light": self.antigravity_light_model,
+            "smart": self.antigravity_smart_model,
+            "expert": self.antigravity_expert_model,
             "search": self.antigravity_search_model,
             "image": self.antigravity_image_model,
         }
