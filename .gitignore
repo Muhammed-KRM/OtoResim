@@ -23,6 +23,8 @@ data/
 dist/
 build/
 coverage/
+playwright-report/
+test-results/
 .vite/
 .pytest_cache/
 .mypy_cache/

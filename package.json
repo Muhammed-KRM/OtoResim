@@ -10,6 +10,10 @@
     "dev:web": "npm --workspace @otoresim/web run dev",
     "build:web": "npm --workspace @otoresim/web run build",
     "test": "npm --workspace @otoresim/shared-schema run test && npm --workspace @otoresim/web run test",
+    "test:e2e": "playwright test",
     "typecheck": "npm --workspace @otoresim/shared-schema run typecheck && npm --workspace @otoresim/web run typecheck"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.65.2"
   }
 }

@@ -1,4 +1,4 @@
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { App } from '../App.js';
 import { useStudioStore } from '../store/useStudioStore.js';
@@ -49,9 +49,10 @@ describe('OtoResim Faz 2 Director UI & Q Region Ask (T15)', () => {
 
     render(<App />);
 
-    const promptInput = screen.getByLabelText('AI Yönetmen istemi');
+    const directorPanel = screen.getByLabelText('AI Yönetmen Paneli');
+    const promptInput = within(directorPanel).getByLabelText('AI Yönetmen istemi');
     fireEvent.change(promptInput, { target: { value: 'Kalın başlık ekle' } });
-    fireEvent.click(screen.getByRole('button', { name: /Gönder/i }));
+    fireEvent.click(within(directorPanel).getByRole('button', { name: /Gönder/i }));
 
     await waitFor(() => {
       expect(screen.getByText('AI Başlık Katmanı')).toBeInTheDocument();
@@ -66,7 +67,7 @@ describe('OtoResim Faz 2 Director UI & Q Region Ask (T15)', () => {
 
     // Tekrar gönder ve Onayla ve Uygula
     fireEvent.change(promptInput, { target: { value: 'Kalın başlık ekle' } });
-    fireEvent.click(screen.getByRole('button', { name: /Gönder/i }));
+    fireEvent.click(within(directorPanel).getByRole('button', { name: /Gönder/i }));
     await waitFor(() => {
       expect(screen.getByRole('button', { name: /Onayla ve Uygula/i })).toBeInTheDocument();
     });

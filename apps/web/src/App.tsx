@@ -15,6 +15,7 @@ import { StudioWsClient } from './services/wsClient.js';
 import { TopHeaderBar } from './components/layout/TopHeaderBar.js';
 import { LeftToolStrip, type StudioToolId } from './components/layout/LeftToolStrip.js';
 import { CanvasViewport } from './components/layout/CanvasViewport.js';
+import { MobileResponsiveDrawer } from './components/layout/MobileResponsiveDrawer.js';
 import { LeftDirectorPanel, type DirectorSuggestedPatch } from './components/panels/LeftDirectorPanel.js';
 import { RightPropertiesPanel } from './components/panels/RightPropertiesPanel.js';
 import { RightLayersPanel, type QuickLayerType } from './components/panels/RightLayersPanel.js';
@@ -1212,6 +1213,22 @@ export function App() {
         isProcessing={decomposeProcessing}
         previewLayers={decomposeLayers}
         errorMessage={decomposeError}
+      />
+
+      <MobileResponsiveDrawer
+        activeTool={activeTool as StudioToolId}
+        onSelectTool={(tool) => {
+          setRegionAskActive(false);
+          setActiveTool(tool as ToolId);
+        }}
+        onSendPrompt={(text) => {
+          void handleSendAgentMessage(text);
+        }}
+        isLoading={agentLoading}
+        activeSketchColor={sketchSemanticColor}
+        onSelectSketchColor={(hex) =>
+          setToolOptions({ sketchSemanticColor: hex as SketchSemanticColor })
+        }
       />
     </div>
   );
