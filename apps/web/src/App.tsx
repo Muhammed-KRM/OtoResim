@@ -21,6 +21,16 @@ import { RightLayersPanel, type QuickLayerType } from './components/panels/Right
 import { DevDiagnosticsModal } from './components/panels/DevDiagnosticsModal.js';
 import { ThumbnailModePanel } from './components/modes/ThumbnailModePanel.js';
 import {
+  LogoStudioPanel,
+  buildDefaultLogoLayers,
+  type LogoGenerateRequest,
+} from './components/modes/LogoStudioPanel.js';
+import {
+  applyPalette603010ToScene,
+  type Palette603010,
+} from './engine/commands/handlers/colorPaletteCommands.js';
+import { traceRasterToSvgLayers } from './workers/vtracer.worker.js';
+import {
   buildThumbnailTemplateLayers,
   type ThumbnailTemplateId,
 } from './engine/templates/thumbnailTemplates.js';
@@ -69,6 +79,9 @@ export function App() {
   const [decomposeLayers, setDecomposeLayers] = useState<DecomposePreviewLayer[]>([]);
   const [decomposeError, setDecomposeError] = useState<string | null>(null);
   const [isAiRelighting, setIsAiRelighting] = useState(false);
+  const [logoBrandName, setLogoBrandName] = useState('OtoResim');
+  const [logoGenerating, setLogoGenerating] = useState(false);
+  const [logoTracing, setLogoTracing] = useState(false);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const rendererRef = useRef<SkiaRenderer | null>(null);
   const ghostManagerRef = useRef<GhostPreviewManager | null>(null);
@@ -812,6 +825,95 @@ export function App() {
     [loadScene],
   );
 
+  const handleGenerateLogo = useCallback(
+    async (req: LogoGenerateRequest) => {
+      setLogoGenerating(true);
+      try {
+        const state = useStudioStore.getState();
+        let nextLayers = buildDefaultLogoLayers(req);
+        try {
+          const remote = await apiClient.designTheoryGenerateLogo({
+            brandName: req.brandName,
+            style: req.style,
+            primaryHex: req.primaryHex,
+            scheme: req.colorRule,
+            frameStyle: req.frameStyle,
+            lineStyle: req.lineStyle,
+            useAi: false,
+          });
+          if (Array.isArray(remote.layers) && remote.layers.length >= 4) {
+            nextLayers = remote.layers.map((item, idx) => ({
+              id: item.id || `logo_layer_${idx + 1}`,
+              name: item.name || item.role || `Logo Katmanı ${idx + 1}`,
+              type: 'vector' as const,
+              semanticRole: item.role,
+              visible: true,
+              locked: false,
+              opacity: item.role === 'effect_glow' ? 0.72 : 1,
+              blendMode: item.role === 'effect_glow' ? ('screen' as const) : ('normal' as const),
+              transform: { x: 0, y: 0, scaleX: 1, scaleY: 1, rotationDeg: 0 },
+              data: {
+                role: item.role,
+                fillHex: item.fillHex ?? req.primaryHex,
+                strokeHex: item.strokeHex ?? '#FFFFFF',
+                svgMarkup: item.svgMarkup ?? item.svg_markup ?? '',
+              },
+            }));
+          }
+        } catch {
+          // Offline veya proxy dışı durumda yerel deterministik 4 katmanlı logo korunur
+        }
+        loadScene(
+          {
+            ...state.document,
+            mode: 'logo',
+            layers: nextLayers,
+            version: state.document.version + 1,
+          },
+          state.projectId,
+        );
+      } finally {
+        setLogoGenerating(false);
+      }
+    },
+    [loadScene],
+  );
+
+  const handleApplyLogoPalette = useCallback(
+    (palette: Palette603010) => {
+      const state = useStudioStore.getState();
+      const updated = applyPalette603010ToScene(state.document, palette);
+      loadScene(updated, state.projectId);
+    },
+    [loadScene],
+  );
+
+  const handleTraceSketchToSvg = useCallback(() => {
+    setLogoTracing(true);
+    try {
+      const sample = new Uint8ClampedArray(64 * 64 * 4);
+      for (let i = 0; i < 64 * 64; i += 1) {
+        sample[i * 4] = 59;
+        sample[i * 4 + 1] = 130;
+        sample[i * 4 + 2] = 246;
+        sample[i * 4 + 3] = 255;
+      }
+      const traced = traceRasterToSvgLayers(sample, 64, 64, { maxPaths: 4 });
+      dispatchCommand({
+        actor: 'ai_agent',
+        commandId: 'layer.create',
+        params: {
+          type: 'vector',
+          name: 'VTracer SVG Çizimi',
+          semanticRole: 'main_symbol',
+          data: { svgMarkup: traced.svg, fillHex: traced.paths[0]?.colorHex ?? '#3B82F6' },
+        },
+      });
+    } finally {
+      setLogoTracing(false);
+    }
+  }, [dispatchCommand]);
+
   return (
     <div className="studio-shell" data-project-id={projectId}>
       <TopHeaderBar
@@ -945,6 +1047,23 @@ export function App() {
               onImportPsdFile={(file) => {
                 void handleImportPsdFile(file);
               }}
+            />
+          )}
+          {activeDisplayDoc.mode === 'logo' && (
+            <LogoStudioPanel
+              brandName={logoBrandName}
+              onChangeBrandName={setLogoBrandName}
+              layers={activeDisplayDoc.layers}
+              selectedLayerId={selectedLayerId}
+              onSelectLayer={selectLayer}
+              onToggleLayerVisible={handleToggleVisibility}
+              onGenerateLogo={(req) => {
+                void handleGenerateLogo(req);
+              }}
+              onTraceSketchToSvg={handleTraceSketchToSvg}
+              onApplyPalette={handleApplyLogoPalette}
+              isGenerating={logoGenerating}
+              isTracing={logoTracing}
             />
           )}
           <RightPropertiesPanel

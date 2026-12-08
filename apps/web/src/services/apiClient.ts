@@ -464,4 +464,57 @@ export const apiClient = {
       correlationId,
     );
   },
+
+  designTheoryCatalog(
+    topic?: string,
+    correlationId?: string,
+  ): Promise<{
+    rules: Array<Record<string, unknown>>;
+    sampleCards: Array<Record<string, unknown>>;
+    correlationId: string;
+  }> {
+    const query = topic ? `?topic=${encodeURIComponent(topic)}` : '';
+    return requestJson(`/design-theory/catalog${query}`, { method: 'GET' }, correlationId);
+  },
+
+  designTheoryPalette(
+    payload: { primaryHex: string; scheme?: string; backgroundHex?: string },
+    correlationId?: string,
+  ): Promise<Record<string, unknown>> {
+    return requestJson(
+      '/design-theory/palette',
+      { method: 'POST', body: JSON.stringify(payload) },
+      correlationId,
+    );
+  },
+
+  designTheoryGenerateLogo(
+    payload: {
+      brandName: string;
+      style: string;
+      primaryHex: string;
+      scheme?: string;
+      frameStyle?: string;
+      lineStyle?: string;
+      useAi?: boolean;
+    },
+    correlationId?: string,
+  ): Promise<{
+    layers: Array<{
+      id: string;
+      role: string;
+      name: string;
+      svgMarkup?: string;
+      svg_markup?: string;
+      fillHex?: string;
+      strokeHex?: string;
+    }>;
+    svg: string;
+  }> {
+    return requestJson(
+      '/design-theory/generate-logo',
+      { method: 'POST', body: JSON.stringify(payload) },
+      correlationId,
+    );
+  },
 };
