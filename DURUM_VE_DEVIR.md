@@ -13,8 +13,8 @@
 
 | Alan | Değer |
 | :--- | :--- |
-| **Devir Numarası** | `#001` (**Devir #001 — Faz 0 TAMAMLANDI:** İzole monorepo, `docker-compose.yml` (`postgres:16-alpine` @ `127.0.0.1:5439`), `@otoresim/shared-schema`, `apps/web` Vite/React 19 iskeleti, izole Python 3.12 `.venv`, Alembic `0001_initial_schema` 9 tablo, soyut `infra/{storage,cache,queue}.py`, 5'li gözlemlenebilirlik/loglama (`@trace_call`, `redact_secrets`, izole hata DB oturumu), `AntigravityProxyClient` ve `/api/health` + `/api/logs/*` uç noktaları kuruldu ve tüm testler geçti.) |
-| **Son Güncelleme Tarihi (ISO-8601)** | `2026-12-08T11:56:00+03:00` |
+| **Devir Numarası** | `#001-rev2` (**Devir #001-rev2 — Faz 0 + Aralık 2026 DOK4 Genişletmesi & Hydrogen/Neon/Carbon Proxy Senkronizasyonu TAMAMLANDI:** `DOK4_ADIM_ADIM_GELISTIRME_PLANI.md` Aralık 2026 güncel paket sürümleri, sınıf/fonksiyon imzaları, REST/WS sözleşmeleri, `T01..T32` test matrisi ve `inherit/pro` sub-ajan model politikasıyla baştan sona detaylandırıldı; `.env.example`, `config.py`, `antigravity_proxy.py` (`list_models`) ve `/api/models` uç noktası `gemini-4-hydrogen-xhigh` / `gemini-4-hydrogen-tiered-high` / `gemini-4-neon-medium` / `gemini-4-carbon-low` / `gemini-4-hydrogen-sonar` / `gemini-3.1-flash-image` rol tablosuyla güncellendi.) |
+| **Son Güncelleme Tarihi (ISO-8601)** | `2026-12-08T12:16:00+03:00` |
 | **Ortam / Donanım** | `Windows 11`, `Intel i7-9700`, `16 GB RAM`, `NVIDIA GeForce GTX 1650 (4 GB VRAM)` (Diğer projelerle sıfır port/konteyner çakışması: PG `5439`, API `8010`, Web `5175`) |
 | **Mevcut Çalışma Aşaması** | `main` branch — **Faz 0 TAMAMLANDI**, **Faz 1'e (CanvasKit/Skia WASM Tuval + CommandBus + Photoshop/OtoEdit UI) hazır**. |
 | **Aktif Test Durumu** | `pytest: 9/9 PASS` \| `ruff: 0 hata` \| `npm run typecheck: 0 hata` \| `vitest: 4/4 PASS` \| `Canlı PostgreSQL 16 + Proxy /api/health: 200 OK` |

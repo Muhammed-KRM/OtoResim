@@ -18,7 +18,15 @@ async def test_proxy_client_with_mock_transport_and_retry(db_session_factory) ->
 
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.path.endswith("/models"):
-            return httpx.Response(200, json={"data": [{"id": "gemini-3.8-flash-tiered"}]})
+            return httpx.Response(
+                200,
+                json={
+                    "data": [
+                        {"id": "gemini-4-hydrogen-xhigh"},
+                        {"id": "gemini-4-neon-medium"},
+                    ]
+                },
+            )
         if request.url.path.endswith("/chat/completions"):
             attempts["count"] += 1
             if attempts["count"] == 1:
@@ -58,6 +66,10 @@ async def test_proxy_client_with_mock_transport_and_retry(db_session_factory) ->
     )
 
     assert await client.check_health() is True
+    assert await client.list_models() == [
+        "gemini-4-hydrogen-xhigh",
+        "gemini-4-neon-medium",
+    ]
     chat_res = await client.chat_completions([{"role": "user", "content": "Merhaba"}])
     assert chat_res["choices"][0]["message"]["content"] == "Onay"
     assert attempts["count"] == 2
@@ -78,7 +90,11 @@ async def test_health_and_logs_endpoints(db_session_factory, monkeypatch) -> Non
     async def fake_health(_self) -> bool:
         return True
 
+    async def fake_list_models(_self) -> list[str]:
+        return ["gemini-4-hydrogen-xhigh", "gemini-4-neon-medium", "gemini-3.1-flash-image"]
+
     monkeypatch.setattr(AntigravityProxyClient, "check_health", fake_health)
+    monkeypatch.setattr(AntigravityProxyClient, "list_models", fake_list_models)
     monkeypatch.setattr(
         "api.routers.logs_router.LogRepository", lambda: LogRepository(db_session_factory)
     )
@@ -108,3 +124,10 @@ async def test_health_and_logs_endpoints(db_session_factory, monkeypatch) -> Non
         err_list = recent_resp.json()["errorLogs"]
         assert len(err_list) == 1
         assert "***REDACTED***" in err_list[0]["message"]
+
+        models_resp = await ac.get("/api/models")
+        assert models_resp.status_code == 200
+        models_json = models_resp.json()
+        assert models_json["roles"]["heavy"] == "gemini-4-hydrogen-xhigh"
+        assert models_json["roles"]["vlm"] == "gemini-4-neon-medium"
+        assert "gemini-4-hydrogen-xhigh" in models_json["availableModels"]

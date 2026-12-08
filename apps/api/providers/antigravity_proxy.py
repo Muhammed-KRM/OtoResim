@@ -57,6 +57,23 @@ class AntigravityProxyClient(LLMProvider, ImageProvider):
         except httpx.HTTPError:
             return False
 
+    async def list_models(self) -> list[str]:
+        """Proxy `/v1/models` uç noktasından erişilebilir model ID listesini döndürür."""
+        try:
+            async with self._build_client() as client:
+                resp = await client.get(
+                    f"{self._v1_url}/models",
+                    headers={"Authorization": f"Bearer {self._api_key}"},
+                )
+                if resp.status_code >= 400:
+                    return []
+                data = resp.json().get("data", [])
+                return [
+                    str(item["id"]) for item in data if isinstance(item, dict) and item.get("id")
+                ]
+        except (httpx.HTTPError, ValueError):
+            return []
+
     async def chat_completions(
         self,
         messages: list[dict[str, Any]],

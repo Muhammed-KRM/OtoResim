@@ -28,8 +28,24 @@ class Settings(BaseSettings):
 
     antigravity_proxy_url: str = "http://127.0.0.1:8045/v1"
     antigravity_proxy_key: str = "CHANGE_ME"
-    antigravity_vlm_model: str = "gemini-3.8-flash-tiered"
+    antigravity_heavy_model: str = "gemini-4-hydrogen-xhigh"
+    antigravity_planner_model: str = "gemini-4-hydrogen-tiered-high"
+    antigravity_vlm_model: str = "gemini-4-neon-medium"
+    antigravity_light_model: str = "gemini-4-carbon-low"
+    antigravity_search_model: str = "gemini-4-hydrogen-sonar"
     antigravity_image_model: str = "gemini-3.1-flash-image"
+
+    @property
+    def model_roles(self) -> dict[str, str]:
+        """Uygulama içi görev rollerine göre aktif Proxy modellerini döndürür."""
+        return {
+            "heavy": self.antigravity_heavy_model,
+            "planner": self.antigravity_planner_model,
+            "vlm": self.antigravity_vlm_model,
+            "light": self.antigravity_light_model,
+            "search": self.antigravity_search_model,
+            "image": self.antigravity_image_model,
+        }
 
     enable_optional_cloud_providers: bool = False
     api_host: str = "127.0.0.1"

@@ -1,5 +1,6 @@
 """Sağlık kontrolü uç noktası: Veritabanı ve Antigravity Proxy erişimini doğrular."""
 
+from api.config import get_settings
 from api.db.engine import get_db_session
 from api.providers.antigravity_proxy import AntigravityProxyClient
 from fastapi import APIRouter, Depends
@@ -26,4 +27,18 @@ async def health_check(session: AsyncSession = Depends(get_db_session)) -> dict[
         "database": dialect_name,
         "dbConnected": db_ok,
         "proxyReachable": proxy_ok,
+    }
+
+
+@router.get("/models")
+async def get_proxy_models() -> dict[str, object]:
+    """Aktif Proxy model rollerini ve /v1/models listesini döndürür."""
+    settings = get_settings()
+    client = AntigravityProxyClient(timeout_sec=5.0)
+    proxy_ok = await client.check_health()
+    available = await client.list_models() if proxy_ok else []
+    return {
+        "proxyReachable": proxy_ok,
+        "roles": settings.model_roles,
+        "availableModels": available,
     }
