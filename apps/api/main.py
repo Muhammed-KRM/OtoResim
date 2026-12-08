@@ -12,6 +12,7 @@ from api.core.observability import correlation_id_ctx, get_correlation_id
 from api.db.log_repository import LogRepository
 from api.routers.health_router import router as health_router
 from api.routers.logs_router import router as logs_router
+from api.routers.project_router import router as project_router
 
 
 def create_app() -> FastAPI:
@@ -81,6 +82,7 @@ def create_app() -> FastAPI:
 
     app.include_router(health_router)
     app.include_router(logs_router)
+    app.include_router(project_router)
     return app
 
 

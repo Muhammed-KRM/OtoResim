@@ -13,11 +13,11 @@
 
 | Alan | Değer |
 | :--- | :--- |
-| **Devir Numarası** | `#001-rev3` (**Devir #001-rev3 — Faz 0 + Aralık 2026 DOK4 & 3 Vitesli Hızlı/Ekonomik Proxy Model Yapısı TAMAMLANDI:** `DOK4_ADIM_ADIM_GELISTIRME_PLANI.md`, `.env.example`, `config.py`, `antigravity_proxy.py` ve `/api/models` uç noktası `OtoEdit` tecrübesiyle uyumlu 3 Vitesli yapıya (`fast: gemini-3.8-flash-tiered` [~%85], `light: gemini-3.5-flash-lite`, `smart: gemini-4-neon-medium` [~%12], `expert: gemini-4-hydrogen-tiered-high` [<%3, sadece SVG/Derin Düşün], `image: gemini-3.1-flash-image`; `Carbon` otomatik akışta kapalı) güncellendi; geliştirme alt ajanlarında ise `inherit`/`pro` politikası korundu.) |
-| **Son Güncelleme Tarihi (ISO-8601)** | `2026-12-08T12:32:00+03:00` |
-| **Ortam / Donanım** | `Windows 11`, `Intel i7-9700`, `16 GB RAM`, `NVIDIA GeForce GTX 1650 (4 GB VRAM)` (Diğer projelerle sıfır port/konteyner çakışması: PG `5439`, API `8010`, Web `5175`) |
-| **Mevcut Çalışma Aşaması** | `main` branch — **Faz 0 TAMAMLANDI**, **Faz 1'e (CanvasKit/Skia WASM Tuval + CommandBus + Photoshop/OtoEdit UI) hazır**. |
-| **Aktif Test Durumu** | `pytest: 9/9 PASS` \| `ruff: 0 hata` \| `npm run typecheck: 0 hata` \| `vitest: 4/4 PASS` \| `Canlı PostgreSQL 16 + Proxy /api/health: 200 OK` |
+| **Devir Numarası** | `#002` (**Devir #002 — Faz 1 Çekirdek Skia `CanvasKit` Tuvali, Unified `CommandBus`, Photoshop/OtoEdit Studio UI ve Proje/Asset API TAMAMLANDI**) |
+| **Son Güncelleme Tarihi (ISO-8601)** | `2026-12-08T13:08:00+03:00` |
+| **Ortam / Donanım** | `Windows 11`, `Intel i7-9700`, `16 GB RAM`, `NVIDIA GeForce GTX 1650 (4 GB VRAM)` (İzole portlar: PG `5439`, API `8010`, Web `5175`) |
+| **Mevcut Çalışma Aşaması** | `main` branch — **Faz 0 ve Faz 1 TAMAMLANDI**, **Faz 2'ye (Üçlü Yapay Zeka Orkestratörü & Ghost Layer Önizleme)** hazır. |
+| **Aktif Test Durumu** | `ruff: 0 hata` \| `pytest: 13/13 PASS` \| `npm run typecheck: 0 hata` \| `vitest: 22/22 PASS` \| `vite build: PASS` \| `Canlı PostgreSQL 16 + Proxy: 200 OK` |
 
 ---
 
@@ -25,41 +25,53 @@
 
 - [`docs/DOK4_ADIM_ADIM_GELISTIRME_PLANI.md`](docs/DOK4_ADIM_ADIM_GELISTIRME_PLANI.md) — **Ana Mimari, Teknoloji Ağacı, Kurallar ve `Faz 0..7` Geliştirme Planı**
 - [`docs/test-raporlari/faz0-raporu.md`](docs/test-raporlari/faz0-raporu.md) — **Faz 0 Test ve Kalite Kapısı Raporu**
+- [`docs/test-raporlari/faz1-raporu.md`](docs/test-raporlari/faz1-raporu.md) — **Faz 1 Test ve Kalite Kapısı Raporu (`T06`–`T10`)**
 
 ---
 
-## 2. Tamamlanan İşler Geçmişi (`Devir #001`)
+## 2. Tamamlanan İşler Geçmişi (`Devir #001` – `Devir #002`)
+
+### Devir #002 — Faz 1 (Skia `CanvasKit` Tuvali, `CommandBus`, Photoshop/OtoEdit Studio UI & Proje API)
+1. **CanvasKit / Skia Çekirdek Motoru (`apps/web/src/engine/canvaskit/`):**
+   - `SkiaRenderer.ts`: `canvaskit-wasm` (`public/wasm/canvaskit.wasm`) yükleyici + WebGL/CPU/Canvas2D fallback, tüm 27 Photoshop karışım modu (`BlendMode`) eşlemesi, `screenToDoc`/`docToScreen` dönüşümü, coalesced `requestAnimationFrame` döngüsü ve strict `.delete()` bellek temizliği.
+   - `VectorPathEngine.ts`: Kübik Bezier örnekleme, polygon/eğri hit-test, SVG path serileştirme, `buildSkiaPath` ve RGBA rasterizer.
+   - `TextWarpEngine.ts`: 8 büküm ön ayarı (`none`, `arc`, `arch`, `wave`, `flag`, `bulge`, `fish`, `perspective`) ve Türkçe karakter destekli glyph matrisi.
+   - Doğrulama: `skiaEngines.test.ts` (`T06`–`T08`) **11/11 PASS**.
+2. **Unified `CommandBus`, Araçlar ve Store (`apps/web/src/engine/commands/`, `engine/tools/`, `store/`):**
+   - `CommandRegistry.ts` & `CommandBus.ts`: 13 paylaşılan komut sözleşmesi, 50 adımlık Immer tabanlı Undo/Redo yığını, `user` / `ai_agent` tek hat yürütmesi ve `previewGhost` izolasyonu.
+   - `ToolManager.ts` & `PointerController.ts`: 8 stüdyo aracı (`move`, `brush`, `pen`, `text`, `shape`, `sketch_guide`, `hand`, `zoom`) ve klavye kısayolları (`V/B/P/T/U/G/H/Z`, `Ctrl+Z/Y/S`).
+   - `useStudioStore.ts`: Zustand + Immer durum yönetimi ve React entegrasyonu.
+   - Doğrulama: `commandBus.test.ts` (`T09`) **6/6 PASS**.
+3. **Backend Proje / Snapshot / Asset / Audit API (`apps/api/routers/project_router.py`):**
+   - `/api/projects` tam CRUD, otomatik artan `version` ile snapshot uç noktaları, `validate_image_mime` + boyut sınırı + `LocalDiskStorage` destekli asset yükleme/akışı ve `CommandAuditLog` kaydı (`apps/api/main.py` üzerinde bağlandı).
+   - Doğrulama: `test_projects.py` (`T10`) **4/4 PASS** (toplam `pytest 13/13 PASS`), canlı PostgreSQL 16 `AsyncClient` duman testi **OK**.
+4. **Photoshop + OtoEdit Dark Obsidian Studio UI (`apps/web/src/components/`, `services/`, `styles/studio.css`, `App.tsx`, `main.tsx`):**
+   - `TopHeaderBar`, `LeftToolStrip` (5 renkli anlamsal rehber paleti hizalı), `CanvasViewport`, `RightPropertiesPanel` (27 Blend Mode + 8 TextWarp + `DOMPurify` sanitizasyonu), `RightLayersPanel` ve `DevDiagnosticsModal`.
+   - `apiClient.ts` + `clientTelemetry.ts` (`window.error` & `unhandledrejection` raporlama).
+   - Doğrulama: `app.test.tsx` **2/2 PASS**, `npm run build:web` **PASS**.
 
 ### Devir #001 — Faz 0 (Kurulum, Monorepo, Docker PostgreSQL 16, Soyut Altyapı & 5'li Loglama)
-1. **İzole Altyapı & Monorepo Kökü (`docker-compose.yml`, `package.json`, `pyproject.toml`, `.env.example`):**
-   - Diğer projelerin portlarına (`5432/5435/6379/9000`) dokunulmadan `otoresim-dev-postgres` (`postgres:16-alpine`) `127.0.0.1:5439` portunda ayağa kaldırıldı (`saas` profilinde opsiyonel `redis:7-alpine` @ `6389` ve `minio` @ `9030`).
-2. **Ortak Sözleşme Paketi (`packages/shared-schema/`):**
-   - `scene-graph.schema.json`, `command-spec.schema.json`, `scene.types.ts` (27 Photoshop blend mode + katman/Bezier/stil tipleri), `command.types.ts`, `mode-presets.types.ts` (4 mod: `free/thumbnail/character/logo`) yazıldı (`vitest 3/3 PASS`).
-3. **Ön Yüz İskeleti (`apps/web/`):**
-   - Vite 6 + React 19 + TypeScript strict + Obsidian (`#111318`/`#181B22`) & Electric Blue (`#2563EB`) mod seçici kabuk kuruldu (`vitest 1/1 PASS`, `tsc --noEmit 0 hata`).
-4. **Hafif FastAPI Orkestratör, Soyut Altyapı & 5'li Loglama (`apps/api/`):**
-   - Python 3.12 izole `.venv`, `db/engine.py` (PostgreSQL `asyncpg` + opsiyonel Tauri `SQLite WAL`), `db/models.py` (9 tablo), `alembic/versions/0001_initial_schema.py`, `core/security.py` (`redact_secrets`, base64 özetleme, Path Traversal engeli), `core/observability.py` (`@trace_call`), `db/log_repository.py`, `infra/{storage,cache,queue}.py`, `providers/antigravity_proxy.py` (`Semaphore(2)` + retry) ve `routers/{health,logs}_router.py` tamamlandı (`pytest 9/9 PASS`, `ruff 0 hata`).
+- `docker-compose.yml` (`127.0.0.1:5439`), `packages/shared-schema/`, `apps/api/` (9 tablolu Alembic şeması, güvenlik, `@trace_call`, Antigravity Proxy istemcisi — 3 vitesli hızlı/ekonomik model dizilimi), `apps/web/` temel kabuk ve [`docs/test-raporlari/faz0-raporu.md`](docs/test-raporlari/faz0-raporu.md).
 
 ---
 
 ## 3. Yarım Kalan / Kullanıcı Tarafından Henüz Test Edilmemiş Noktalar
 
-1. **`.env` İçindeki Gerçek Proxy Anahtarı:** Lokal `.env` dosyası `.env.example`'dan `ANTIGRAVITY_PROXY_KEY=CHANGE_ME` şablonuyla oluşturuldu (`localhost:8045` erişilebilir durumda; gerçek görsel/VLM üretimi test edilirken kullanıcı kendi Proxy anahtarını `.env` içine girebilir).
-2. **Git Uzak Deposu (`origin`):** `https://github.com/Muhammed-KRM/OtoResim.git` uzak deposuna `main` dalı bağlandı ve push edildi.
+1. **`.env` İçindeki Gerçek Proxy Anahtarı:** Lokal `.env` dosyası `.env.example`'dan `ANTIGRAVITY_PROXY_KEY=CHANGE_ME` şablonuyla durmaktadır (`localhost:8045` erişilebilir; Faz 2'de gerçek LLM/görsel çağrısı denenmeden önce kullanıcı Proxy anahtarını `.env` içine girebilir).
+2. **Görsel Tarayıcı Kontrolü:** Headless/jsdom testler ve `vite build` doğrulandı; canlı tarayıcıda (`npm run dev:web` @ `5175` + `uvicorn` @ `8010`) WebGL CanvasKit rendering görsel incelemesi Faz 2 öncesi veya başında açılabilir.
 
 ---
 
 ## 4. Bilinen Kısıtlar & Dikkat Edilecekler
 
-- `apps/api` geliştirme komutları mutlaka izole sanal ortamdan (`apps/api/.venv/Scripts/...`) çalıştırılmalıdır; global Python'a paket kurulmaz.
-- Windows üzerinde yeni bilgisayarda kurulum sırası: `docker compose up -d --wait` -> `npm install` -> `apps/api/.venv` + `alembic -c apps/api/alembic.ini upgrade head`.
+- `apps/api` geliştirme ve script komutları mutlaka izole sanal ortamdan (`apps/api/.venv/Scripts/...`) ve repo kökünden çalıştırılırken `PYTHONPATH=apps` ile (veya `pytest` / `uvicorn --app-dir apps`) çağrılmalıdır; global Python'a paket kurulmaz.
+- Paralel alt ajan çalıştırırken oturum içinde sonradan `.git` başlatıldıysa host `Workspace: "branch"` klonlamasını reddedebilir; bu durumda ayrık dosya sahipliği ile `Workspace: "inherit"` kullanılıp commit işlemi tek elden koordinatör ajan tarafından yapılır.
 
 ---
 
-## 5. Sıradaki İlk İş (`Faz 1`)
+## 5. Sıradaki İlk İş (`Faz 2`)
 
-- **[`docs/DOK4_ADIM_ADIM_GELISTIRME_PLANI.md`](docs/DOK4_ADIM_ADIM_GELISTIRME_PLANI.md)** Bölüm 5'teki **FAZ 1 — Çekirdek Skia (`CanvasKit`) Tuvali, `CommandBus` & Photoshop/OtoEdit Stüdyo UI** adımlarına geçmek:
-  1. Branch 1 (`feat/faz1-skia-engine`, `pro`): `SkiaRenderer.ts`, `VectorPathEngine.ts`, `TextWarpEngine.ts`
-  2. Branch 2 (`feat/faz1-command-bus`, `inherit`): `CommandRegistry.ts`, `CommandBus.ts`, `useStudioStore.ts`
-  3. Branch 3 (`feat/faz1-studio-ui`, `inherit`): `TopHeaderBar`, `LeftToolStrip`, `CanvasViewport`, `RightLayersPanel`, `RightPropertiesPanel`, `DevDiagnosticsModal`
-  4. Ayrı birleştirme fazında (`pro`) merge ve tam test doğrulaması.
+- **[`docs/DOK4_ADIM_ADIM_GELISTIRME_PLANI.md`](docs/DOK4_ADIM_ADIM_GELISTIRME_PLANI.md)** Bölüm 5'teki **FAZ 2 — Üçlü Yapay Zeka Orkestratörü & "Önce Sahne Planı (`Ghost Layer`)"** adımlarına geçmek:
+  1. **Sohbet Orkestratörü (`apps/api/ai/`):** Intent Router (`gemini-3.8-flash-tiered` / `light`), Design Planner (`gemini-4-neon-medium` + `gemini-4-hydrogen-tiered-high`), Command Translator ve ToolExecutor (JSON patch + `CommandBus` uyumu).
+  2. **Ghost Layer UI & Sohbet Paneli:** Sağ/alt sohbet çekmecesi, AI tarafından önerilen katman/komut yamalarının uygulanmadan önce `GhostPatch` önizlemesiyle gösterilmesi, Onayla/Geri Çevir akışı.
+  3. **Mod Bağlamı Enjeksiyonu & Maliyet/Log Takibi:** Her AI yanıtının `LLMTraceLog` tablosuna işlenmesi ve `T11`–`T14` test kapılarının geçilmesi.
