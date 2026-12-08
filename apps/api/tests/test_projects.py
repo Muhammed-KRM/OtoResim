@@ -25,6 +25,7 @@ def _build_test_app(db_session_factory, tmp_path, monkeypatch):
     app.dependency_overrides[get_asset_storage] = lambda: storage
     app.dependency_overrides[get_log_repository] = lambda: log_repo
     monkeypatch.setattr("api.core.observability.LogRepository", lambda: log_repo)
+    monkeypatch.setattr("api.main.LogRepository", lambda: log_repo)
     return app
 
 

@@ -400,4 +400,68 @@ export const apiClient = {
       correlationId,
     );
   },
+
+  visionSketchToLayers(
+    payload: {
+      projectId: string;
+      sketchPngB64: string;
+      backgroundPngB64?: string;
+      legend?: Array<Record<string, unknown>>;
+    },
+    correlationId?: string,
+  ): Promise<{
+    layers: Array<Record<string, unknown>>;
+    lightAngleDeg?: number | null;
+    correlationId: string;
+  }> {
+    return requestJson(
+      '/vision/sketch-to-layers',
+      { method: 'POST', body: JSON.stringify(payload) },
+      correlationId,
+    );
+  },
+
+  visionRelight(
+    payload: {
+      projectId: string;
+      foregroundPngB64: string;
+      backgroundPngB64: string;
+      mode?: 'live' | 'ai';
+      bbox?: number[];
+      lightAngleDeg?: number;
+      strength?: number;
+      promptHint?: string;
+    },
+    correlationId?: string,
+  ): Promise<{
+    relightedPngB64: string;
+    rimColorHex: string;
+    mode: 'live' | 'ai';
+    correlationId: string;
+  }> {
+    return requestJson(
+      '/vision/relight',
+      { method: 'POST', body: JSON.stringify(payload) },
+      correlationId,
+    );
+  },
+
+  visionDecompose(
+    payload: {
+      projectId: string;
+      imagePngB64: string;
+      selectedItems?: Array<Record<string, unknown> | string>;
+    },
+    correlationId?: string,
+  ): Promise<{
+    layers: Array<Record<string, unknown>>;
+    backgroundPngB64: string;
+    correlationId: string;
+  }> {
+    return requestJson(
+      '/vision/decompose',
+      { method: 'POST', body: JSON.stringify(payload) },
+      correlationId,
+    );
+  },
 };

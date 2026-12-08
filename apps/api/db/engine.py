@@ -1,5 +1,6 @@
 """SQLAlchemy 2 Async veritabanı motoru (PostgreSQL 16 + opsiyonel SQLite WAL profili)."""
 
+import asyncio
 from collections.abc import AsyncIterator
 
 from api.config import get_settings
@@ -40,22 +41,38 @@ def build_async_engine(database_url: str | None = None) -> AsyncEngine:
 
 _default_engine: AsyncEngine | None = None
 _default_session_factory: async_sessionmaker[AsyncSession] | None = None
+_default_loop: asyncio.AbstractEventLoop | None = None
 
 
 def get_engine() -> AsyncEngine:
-    """Paylaşımlı async engine döndürür."""
-    global _default_engine
+    """Paylaşımlı async engine döndürür; event loop değiştiyse güvenli yeniler."""
+    global _default_engine, _default_session_factory, _default_loop
+    try:
+        current_loop: asyncio.AbstractEventLoop | None = asyncio.get_running_loop()
+    except RuntimeError:
+        current_loop = None
+
+    if (
+        _default_engine is not None
+        and current_loop is not None
+        and _default_loop is not current_loop
+    ):
+        _default_engine = None
+        _default_session_factory = None
+
     if _default_engine is None:
         _default_engine = build_async_engine()
+        _default_loop = current_loop
     return _default_engine
 
 
 def get_session_factory() -> async_sessionmaker[AsyncSession]:
     """Paylaşımlı async session fabrikası döndürür."""
     global _default_session_factory
+    engine = get_engine()
     if _default_session_factory is None:
         _default_session_factory = async_sessionmaker(
-            bind=get_engine(),
+            bind=engine,
             expire_on_commit=False,
             autoflush=False,
         )

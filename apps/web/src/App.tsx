@@ -19,6 +19,11 @@ import { LeftDirectorPanel, type DirectorSuggestedPatch } from './components/pan
 import { RightPropertiesPanel } from './components/panels/RightPropertiesPanel.js';
 import { RightLayersPanel, type QuickLayerType } from './components/panels/RightLayersPanel.js';
 import { DevDiagnosticsModal } from './components/panels/DevDiagnosticsModal.js';
+import {
+  LayerDecomposeModal,
+  type DecomposePreviewLayer,
+  type LayerDecomposeRequest,
+} from './components/modals/LayerDecomposeModal.js';
 
 export function App() {
   const projectId = useStudioStore((s) => s.projectId);
@@ -52,6 +57,11 @@ export function App() {
   const [apiHealthy, setApiHealthy] = useState(true);
   const [regionAskActive, setRegionAskActive] = useState(false);
   const [stagedPreviewDoc, setStagedPreviewDoc] = useState<typeof document | null>(null);
+  const [decomposeOpen, setDecomposeOpen] = useState(false);
+  const [decomposeProcessing, setDecomposeProcessing] = useState(false);
+  const [decomposeLayers, setDecomposeLayers] = useState<DecomposePreviewLayer[]>([]);
+  const [decomposeError, setDecomposeError] = useState<string | null>(null);
+  const [isAiRelighting, setIsAiRelighting] = useState(false);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const rendererRef = useRef<SkiaRenderer | null>(null);
   const ghostManagerRef = useRef<GhostPreviewManager | null>(null);
@@ -652,6 +662,89 @@ export function App() {
     [dispatchCommand],
   );
 
+  const handleDecomposeImage = useCallback(
+    async (req: LayerDecomposeRequest) => {
+      setDecomposeProcessing(true);
+      setDecomposeError(null);
+      try {
+        const res = await apiClient.visionDecompose({
+          projectId,
+          imagePngB64: req.imagePngB64,
+          selectedItems: req.selectedItems,
+        });
+        const items = res.layers as unknown as DecomposePreviewLayer[];
+        setDecomposeLayers(items);
+        for (const item of items) {
+          dispatchCommand({
+            actor: 'ai_agent',
+            commandId: 'layer.create',
+            params: {
+              type: item.type === 'text' ? 'text' : 'raster',
+              name: item.label || 'Ayrıştırılmış Katman',
+              semanticRole: item.fillMethod ?? item.fill_method ?? 'decomposed',
+              data: {
+                fillMethod: item.fillMethod ?? item.fill_method,
+                rgbaB64: item.rgbaB64 ?? item.rgba_b64,
+                bbox: item.bbox,
+              },
+            },
+          });
+        }
+      } catch (err) {
+        setDecomposeError(
+          err instanceof Error ? err.message : 'Katman ayrıştırma başarısız oldu.',
+        );
+      } finally {
+        setDecomposeProcessing(false);
+      }
+    },
+    [dispatchCommand, projectId],
+  );
+
+  const handleTriggerAiRelight = useCallback(
+    async (layerId: string) => {
+      const target = useStudioStore.getState().document.layers.find((l) => l.id === layerId);
+      if (!target) return;
+      setIsAiRelighting(true);
+      try {
+        const fgB64 = String(target.data?.rgbaB64 ?? '');
+        let bgB64 = '';
+        try {
+          const url = canvasRef.current?.toDataURL('image/png') ?? '';
+          bgB64 = url.includes(',') ? url.split(',')[1] : '';
+        } catch {
+          bgB64 = '';
+        }
+        if (!fgB64 || !bgB64) return;
+        const relightRaw = (target.data?.relight as Record<string, unknown> | undefined) ?? {};
+        const result = await apiClient.visionRelight({
+          projectId,
+          foregroundPngB64: fgB64,
+          backgroundPngB64: bgB64,
+          mode: 'ai',
+          lightAngleDeg: Number(relightRaw.lightAngleDeg ?? 45),
+          strength: Number(relightRaw.strength ?? 0.65),
+        });
+        dispatchCommand({
+          actor: 'ai_agent',
+          commandId: 'relight.live_apply',
+          params: {
+            layerId,
+            relight: {
+              ...relightRaw,
+              mode: result.mode,
+              rimColorHex: result.rimColorHex,
+              relightedPngB64: result.relightedPngB64,
+            },
+          },
+        });
+      } finally {
+        setIsAiRelighting(false);
+      }
+    },
+    [dispatchCommand, projectId],
+  );
+
   return (
     <div className="studio-shell" data-project-id={projectId}>
       <TopHeaderBar
@@ -678,6 +771,7 @@ export function App() {
         renderBackend={rendererBackend}
         apiHealthy={apiHealthy}
         onOpenDiagnostics={() => setDiagnosticsOpen(true)}
+        onOpenDecompose={() => setDecomposeOpen(true)}
       />
 
       <div className="studio-workspace">
@@ -758,7 +852,14 @@ export function App() {
         />
 
         <aside className="studio-right-dock" aria-label="Sağ Stüdyo Panelleri">
-          <RightPropertiesPanel selectedLayer={selectedLayer} onUpdateLayer={handleUpdateLayer} />
+          <RightPropertiesPanel
+            selectedLayer={selectedLayer}
+            onUpdateLayer={handleUpdateLayer}
+            onTriggerAiRelight={(lid) => {
+              void handleTriggerAiRelight(lid);
+            }}
+            isAiRelighting={isAiRelighting}
+          />
           <RightLayersPanel
             layers={activeDisplayDoc.layers}
             selectedLayerId={selectedLayerId}
@@ -772,6 +873,15 @@ export function App() {
       </div>
 
       <DevDiagnosticsModal isOpen={diagnosticsOpen} onClose={() => setDiagnosticsOpen(false)} />
+
+      <LayerDecomposeModal
+        isOpen={decomposeOpen}
+        onClose={() => setDecomposeOpen(false)}
+        onDecompose={handleDecomposeImage}
+        isProcessing={decomposeProcessing}
+        previewLayers={decomposeLayers}
+        errorMessage={decomposeError}
+      />
     </div>
   );
 }

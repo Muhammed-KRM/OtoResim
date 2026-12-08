@@ -1,5 +1,5 @@
 import { WORKSPACE_MODES, type WorkspaceMode } from '@otoresim/shared-schema';
-import { Activity, Cpu, Loader2, Redo2, Save, Undo2 } from 'lucide-react';
+import { Activity, Cpu, Layers, Loader2, Redo2, Save, Undo2 } from 'lucide-react';
 
 export interface TopHeaderBarProps {
   projectName: string;
@@ -19,6 +19,7 @@ export interface TopHeaderBarProps {
   renderBackend?: string;
   apiHealthy?: boolean;
   onOpenDiagnostics?: () => void;
+  onOpenDecompose?: () => void;
 }
 
 export function TopHeaderBar({
@@ -39,6 +40,7 @@ export function TopHeaderBar({
   renderBackend = 'Skia WASM',
   apiHealthy = true,
   onOpenDiagnostics,
+  onOpenDecompose,
 }: TopHeaderBarProps) {
   const zoomPercent = Math.round(zoom * 100);
 
@@ -127,6 +129,18 @@ export function TopHeaderBar({
           {saving ? <Loader2 size={14} /> : <Save size={14} />}
           <span>{saving ? 'Kaydediliyor...' : 'Kaydet'}</span>
         </button>
+
+        {onOpenDecompose && (
+          <button
+            type="button"
+            className="studio-btn"
+            title="Fotoğrafı akıllı katmanlara ayır (Extract-Erase-Complete)"
+            onClick={onOpenDecompose}
+          >
+            <Layers size={14} />
+            <span>Katmanlara Ayır</span>
+          </button>
+        )}
 
         <button
           type="button"

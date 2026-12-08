@@ -1,6 +1,10 @@
 import DOMPurify from 'dompurify';
 import { BLEND_MODES, type BlendMode, type LayerNode } from '@otoresim/shared-schema';
 import { Sliders } from 'lucide-react';
+import {
+  RelightControlsSection,
+  type RelightControlState,
+} from './RelightControlsSection.js';
 
 export const TEXT_WARP_PRESETS = [
   'none',
@@ -18,6 +22,8 @@ export type TextWarpPreset = (typeof TEXT_WARP_PRESETS)[number];
 export interface RightPropertiesPanelProps {
   selectedLayer: LayerNode | null;
   onUpdateLayer: (layerId: string, patch: Partial<LayerNode>) => void;
+  onTriggerAiRelight?: (layerId: string) => void | Promise<void>;
+  isAiRelighting?: boolean;
 }
 
 export function sanitizeLayerText(raw: string): string {
@@ -37,6 +43,8 @@ function readStringData(data: Record<string, unknown> | undefined, key: string, 
 export function RightPropertiesPanel({
   selectedLayer,
   onUpdateLayer,
+  onTriggerAiRelight,
+  isAiRelighting = false,
 }: RightPropertiesPanelProps) {
   if (!selectedLayer) {
     return (
@@ -322,6 +330,19 @@ export function RightPropertiesPanel({
             </label>
           </div>
         )}
+
+        <RelightControlsSection
+          layerId={selectedLayer.id}
+          relightState={(data.relight as Partial<RelightControlState> | undefined) ?? undefined}
+          isAiProcessing={isAiRelighting}
+          onChangeLiveRelight={(patch) => {
+            const prev = (data.relight as Partial<RelightControlState> | undefined) ?? {};
+            updateData({ relight: { ...prev, ...patch } });
+          }}
+          onTriggerAiRelight={() => {
+            onTriggerAiRelight?.(selectedLayer.id);
+          }}
+        />
       </div>
     </section>
   );

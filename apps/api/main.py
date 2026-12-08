@@ -14,6 +14,7 @@ from api.routers.agent_router import router as agent_router
 from api.routers.health_router import router as health_router
 from api.routers.logs_router import router as logs_router
 from api.routers.project_router import router as project_router
+from api.routers.vision_router import router as vision_router
 
 
 def create_app() -> FastAPI:
@@ -85,6 +86,7 @@ def create_app() -> FastAPI:
     app.include_router(logs_router)
     app.include_router(project_router)
     app.include_router(agent_router)
+    app.include_router(vision_router)
     return app
 
 
