@@ -19,6 +19,13 @@ import { LeftDirectorPanel, type DirectorSuggestedPatch } from './components/pan
 import { RightPropertiesPanel } from './components/panels/RightPropertiesPanel.js';
 import { RightLayersPanel, type QuickLayerType } from './components/panels/RightLayersPanel.js';
 import { DevDiagnosticsModal } from './components/panels/DevDiagnosticsModal.js';
+import { ThumbnailModePanel } from './components/modes/ThumbnailModePanel.js';
+import {
+  buildThumbnailTemplateLayers,
+  type ThumbnailTemplateId,
+} from './engine/templates/thumbnailTemplates.js';
+import { exportToPsd, importFromPsd } from './engine/io/PsdBridge.js';
+import { bytesToBlob, exportYouTubeJpg } from './engine/io/ExportPipeline.js';
 import {
   LayerDecomposeModal,
   type DecomposePreviewLayer,
@@ -745,6 +752,66 @@ export function App() {
     [dispatchCommand, projectId],
   );
 
+  const triggerDownload = useCallback((blob: Blob, filename: string) => {
+    if (typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') return;
+    const url = URL.createObjectURL(blob);
+    const link = window.document.createElement('a');
+    link.href = url;
+    link.download = filename;
+    link.click();
+    URL.revokeObjectURL(url);
+  }, []);
+
+  const handleExportPsd = useCallback(() => {
+    const state = useStudioStore.getState();
+    const bytes = exportToPsd(state.document);
+    triggerDownload(
+      bytesToBlob(bytes, 'image/vnd.adobe.photoshop'),
+      `${state.document.name || 'otoresim'}.psd`,
+    );
+  }, [triggerDownload]);
+
+  const handleImportPsdFile = useCallback(
+    async (file: File) => {
+      const buffer = await file.arrayBuffer();
+      const imported = importFromPsd(buffer);
+      loadScene(imported, useStudioStore.getState().projectId);
+    },
+    [loadScene],
+  );
+
+  const handleExportYoutubeJpg = useCallback(async () => {
+    const state = useStudioStore.getState();
+    const res = await exportYouTubeJpg({
+      width: state.document.width,
+      height: state.document.height,
+      canvasEl: canvasRef.current,
+    });
+    triggerDownload(
+      bytesToBlob(res.bytes, 'image/jpeg'),
+      `${state.document.name || 'kapak'}-yt.jpg`,
+    );
+  }, [triggerDownload]);
+
+  const handleApplyThumbnailTemplate = useCallback(
+    (templateId: ThumbnailTemplateId) => {
+      const state = useStudioStore.getState();
+      const templateLayers = buildThumbnailTemplateLayers(templateId);
+      loadScene(
+        {
+          ...state.document,
+          mode: 'thumbnail',
+          width: 1920,
+          height: 1080,
+          layers: templateLayers,
+          version: state.document.version + 1,
+        },
+        state.projectId,
+      );
+    },
+    [loadScene],
+  );
+
   return (
     <div className="studio-shell" data-project-id={projectId}>
       <TopHeaderBar
@@ -772,6 +839,10 @@ export function App() {
         apiHealthy={apiHealthy}
         onOpenDiagnostics={() => setDiagnosticsOpen(true)}
         onOpenDecompose={() => setDecomposeOpen(true)}
+        onExportPsd={handleExportPsd}
+        onImportPsdFile={(file) => {
+          void handleImportPsdFile(file);
+        }}
       />
 
       <div className="studio-workspace">
@@ -852,6 +923,30 @@ export function App() {
         />
 
         <aside className="studio-right-dock" aria-label="Sağ Stüdyo Panelleri">
+          {activeDisplayDoc.mode === 'thumbnail' && (
+            <ThumbnailModePanel
+              layers={activeDisplayDoc.layers}
+              selectedLayerId={selectedLayerId}
+              onApplyTemplate={handleApplyThumbnailTemplate}
+              onSelectLayer={selectLayer}
+              onToggleLayerVisible={handleToggleVisibility}
+              onUpdateHeadline={(layerId, nextText) => {
+                handleUpdateLayer(layerId, { data: { text: nextText } });
+              }}
+              onSuggestHeadlines={() => {
+                void handleSendAgentMessage(
+                  'Video kapağı için 5 dikkat çekici Türkçe başlık öner ve öneri yaması hazırla.',
+                );
+              }}
+              onExportYoutubeJpg={() => {
+                void handleExportYoutubeJpg();
+              }}
+              onExportPsd={handleExportPsd}
+              onImportPsdFile={(file) => {
+                void handleImportPsdFile(file);
+              }}
+            />
+          )}
           <RightPropertiesPanel
             selectedLayer={selectedLayer}
             onUpdateLayer={handleUpdateLayer}

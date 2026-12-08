@@ -11,6 +11,7 @@
   },
   "dependencies": {
     "@otoresim/shared-schema": "*",
+    "ag-psd": "^34.2.4",
     "canvaskit-wasm": "^0.42.0",
     "dompurify": "^3.5.0",
     "immer": "^11.0.0",

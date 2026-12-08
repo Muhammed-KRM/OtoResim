@@ -1,5 +1,6 @@
+import { useRef, type ChangeEvent } from 'react';
 import { WORKSPACE_MODES, type WorkspaceMode } from '@otoresim/shared-schema';
-import { Activity, Cpu, Layers, Loader2, Redo2, Save, Undo2 } from 'lucide-react';
+import { Activity, Cpu, Download, FileUp, Layers, Loader2, Redo2, Save, Undo2 } from 'lucide-react';
 
 export interface TopHeaderBarProps {
   projectName: string;
@@ -20,6 +21,8 @@ export interface TopHeaderBarProps {
   apiHealthy?: boolean;
   onOpenDiagnostics?: () => void;
   onOpenDecompose?: () => void;
+  onExportPsd?: () => void;
+  onImportPsdFile?: (file: File) => void;
 }
 
 export function TopHeaderBar({
@@ -41,8 +44,19 @@ export function TopHeaderBar({
   apiHealthy = true,
   onOpenDiagnostics,
   onOpenDecompose,
+  onExportPsd,
+  onImportPsdFile,
 }: TopHeaderBarProps) {
   const zoomPercent = Math.round(zoom * 100);
+  const psdInputRef = useRef<HTMLInputElement | null>(null);
+
+  const handlePsdFileChange = (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    if (file && onImportPsdFile) {
+      onImportPsdFile(file);
+    }
+    event.target.value = '';
+  };
 
   return (
     <header className="studio-header">
@@ -139,6 +153,40 @@ export function TopHeaderBar({
           >
             <Layers size={14} />
             <span>Katmanlara Ayır</span>
+          </button>
+        )}
+
+        {onImportPsdFile && (
+          <>
+            <input
+              ref={psdInputRef}
+              type="file"
+              accept=".psd,image/vnd.adobe.photoshop"
+              style={{ display: 'none' }}
+              aria-label="PSD dosyası seç"
+              onChange={handlePsdFileChange}
+            />
+            <button
+              type="button"
+              className="studio-btn"
+              title="Adobe .PSD dosyası aç"
+              onClick={() => psdInputRef.current?.click()}
+            >
+              <FileUp size={14} />
+              <span>.PSD Aç</span>
+            </button>
+          </>
+        )}
+
+        {onExportPsd && (
+          <button
+            type="button"
+            className="studio-btn"
+            title="Çok katmanlı .PSD olarak dışa aktar"
+            onClick={onExportPsd}
+          >
+            <Download size={14} />
+            <span>.PSD İndir</span>
           </button>
         )}
 

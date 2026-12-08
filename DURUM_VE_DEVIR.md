@@ -13,56 +13,53 @@
 
 | Alan | Değer |
 | :--- | :--- |
-| **Devir Numarası** | `#004` (**Devir #004 — Faz 3 Renk Kodlu Eskiz, 2 Kademeli Işık Uyumu ve Akıllı Katman Ayırıcı TAMAMLANDI**) |
-| **Son Güncelleme Tarihi (ISO-8601)** | `2026-12-08T18:17:00+03:00` |
+| **Devir Numarası** | `#005` (**Devir #005 — Faz 4 `.PSD` Köprüsü, `< 2 MB` Export & 8 Katmanlı Video Kapak Modu TAMAMLANDI**) |
+| **Son Güncelleme Tarihi (ISO-8601)** | `2026-12-08T18:24:00+03:00` |
 | **Ortam / Donanım** | `Windows 11`, `Intel i7-9700`, `16 GB RAM`, `NVIDIA GeForce GTX 1650 (4 GB VRAM)` (İzole portlar: PG `5439`, API `8010`, Web `5175`) |
-| **Mevcut Çalışma Aşaması** | `main` branch — **Faz 0..3 TAMAMLANDI**, **Faz 4'e (`.PSD` Köprüsü, `<2 MB` Export & Video Kapak Resmi Modu)** hazır. |
-| **Aktif Test Durumu** | `ruff: 0 hata` \| `pytest: 27/27 PASS` \| `npm run typecheck: 0 hata` \| `vitest: 33/33 PASS` \| `vite build: PASS` \| `Canlı PostgreSQL 16 + Proxy: 200 OK` |
+| **Mevcut Çalışma Aşaması** | `main` branch — **Faz 0..4 TAMAMLANDI**, **Faz 5'e (Logo Stüdyosu & Tasarım Teorisi Rehberi)** hazır. |
+| **Aktif Test Durumu** | `ruff: 0 hata` \| `pytest: 27/27 PASS` \| `npm run typecheck: 0 hata` \| `vitest: 46/46 PASS` \| `vite build: PASS` \| `Canlı PostgreSQL 16 + Proxy: 200 OK` |
 
 ---
 
 ## 1.5. Ana Doküman Bağlantıları (Git İçi Göreceli Bağlantılar)
 
 - [`docs/DOK4_ADIM_ADIM_GELISTIRME_PLANI.md`](docs/DOK4_ADIM_ADIM_GELISTIRME_PLANI.md) — **Ana Mimari, Teknoloji Ağacı, Kurallar ve `Faz 0..7` Geliştirme Planı**
-- [`docs/test-raporlari/faz0-raporu.md`](docs/test-raporlari/faz0-raporu.md) — **Faz 0 Test ve Kalite Kapısı Raporu**
-- [`docs/test-raporlari/faz1-raporu.md`](docs/test-raporlari/faz1-raporu.md) — **Faz 1 Test ve Kalite Kapısı Raporu (`T06`–`T10`)**
-- [`docs/test-raporlari/faz2-raporu.md`](docs/test-raporlari/faz2-raporu.md) — **Faz 2 Test ve Kalite Kapısı Raporu (`T11`–`T15`)**
-- [`docs/test-raporlari/faz3-raporu.md`](docs/test-raporlari/faz3-raporu.md) — **Faz 3 Test ve Kalite Kapısı Raporu (`T16`–`T20`)**
+- [`docs/test-raporlari/faz0-raporu.md`](docs/test-raporlari/faz0-raporu.md) — **Faz 0 Test Raporu**
+- [`docs/test-raporlari/faz1-raporu.md`](docs/test-raporlari/faz1-raporu.md) — **Faz 1 Test Raporu (`T06`–`T10`)**
+- [`docs/test-raporlari/faz2-raporu.md`](docs/test-raporlari/faz2-raporu.md) — **Faz 2 Test Raporu (`T11`–`T15`)**
+- [`docs/test-raporlari/faz3-raporu.md`](docs/test-raporlari/faz3-raporu.md) — **Faz 3 Test Raporu (`T16`–`T20`)**
+- [`docs/test-raporlari/faz4-raporu.md`](docs/test-raporlari/faz4-raporu.md) — **Faz 4 Test Raporu (`T21`–`T23`)**
 
 ---
 
-## 2. Tamamlanan İşler Geçmişi (`Devir #001` – `Devir #004`)
+## 2. Tamamlanan İşler Geçmişi (`Devir #001` – `Devir #005`)
 
-### Devir #004 — Faz 3 (Renk Kodlu Eskiz, 2 Kademeli Işık Uyumu & Akıllı Katman Ayırıcı)
-1. **Eskiz & Işık Uyumu Motorları (`apps/api/vision/`, `apps/web/src/engine/canvaskit/`):**
-   - `color_sketch_parser.py`: OpenCV HSV kümeleme + morfolojik temizlik + yönlü `light_angle_deg` (`T16`).
-   - `deterministic_relight.py` & `LiveRelightShader.ts`: CIE-LAB renk sıcaklığı transferi + SkSL / Canvas2D canlı relight (`T17`).
-   - `ai_relight.py`: `gemini-3.1-flash-image` 2-görselli ışık uyumu + katı orijinal alfa koruması (`T18`).
-2. **Extract–Erase–Complete Katman Ayırıcı (`apps/api/vision/`, `apps/api/routers/vision_router.py`):**
-   - `deterministic_fill.py`: `24px` halka karmaşıklık skoru (`< 0.35` iken `0` AI isteği ile OpenCV TELEA, `>= 0.35` iken `1.6x` bağlam kırpımı, `T19`).
-   - `layer_decomposer.py`: `0 diff` piksel-birebir ön plan kesimi + z-index planlaması (`T20`).
-   - `vision_router.py`: `POST /api/vision/sketch-to-layers`, `/relight`, `/decompose` (`apps/api/main.py` içinde bağlandı).
-3. **Eskiz/Ayırıcı/Relight UI & Testleri:**
-   - `ColorSketchTool.ts`, `LayerDecomposeModal.tsx`, `RelightControlsSection.tsx`, `RightPropertiesPanel.tsx`, `TopHeaderBar.tsx`, `App.tsx`, `apiClient.ts` (`pytest 27/27`, `vitest 33/33`).
-   - `db/engine.py`: `pytest-asyncio` / multi-loop dayanıklılığı için aktif event loop kontrolü eklendi.
+### Devir #005 — Faz 4 (`.PSD` Köprüsü, `< 2 MB` Export & Video Kapak Modu)
+1. **Gidiş-Dönüş `.PSD` ve `.oresim` Motorları (`apps/web/src/engine/io/`):**
+   - `OresimSerializer.ts`: `.oresim` JSON şema doğrulamalı serileştirme.
+   - `PsdBridge.ts` (`ag-psd`): 27 blend mode, opaklık, stiller ve canlı metin katmanı koruyan `exportToPsd` / `importFromPsd` (`T21`).
+   - `ExportPipeline.ts`: İkili arama (`0.95..0.55`) ile garantili `< 2 MB` (`2.097.152` bayt) YouTube JPG + SVG/PNG/WebP/PDF/çoklu PNG export (`T22`).
+2. **Video Kapak Resmi Stüdyosu (`apps/web/src/engine/templates/`, `components/modes/`):**
+   - `thumbnailTemplates.ts` & `ThumbnailModePanel.tsx`: 8 katmanlı *Arayış İmza Formatı*, *Ters Yerleşim*, *Merkezi Sinematik* ve 5 AI başlık önerisi (`T23`).
+   - `TopHeaderBar.tsx` & `App.tsx`: `.PSD Aç` / `.PSD İndir` ve `thumbnail` modu paneli entegrasyonu (`vitest 46/46 PASS`).
 
-### Devir #003 (`Faz 2`), Devir #002 (`Faz 1`) & Devir #001 (`Faz 0`)
-- Tamamlanan önceki fazların özeti ilgili `docs/test-raporlari/faz0..2-raporu.md` dosyalarındadır.
+### Devir #004 (`Faz 3`), Devir #003 (`Faz 2`), Devir #002 (`Faz 1`), Devir #001 (`Faz 0`)
+- Önceki fazların tam detayları `docs/test-raporlari/faz0..3-raporu.md` içindedir.
 
 ---
 
 ## 3. Yarım Kalan / Kullanıcı Tarafından Henüz Test Edilmemiş Noktalar
 
-1. **`.env` İçindeki Gerçek Proxy Anahtarı:** Lokal `.env` dosyasında `ANTIGRAVITY_PROXY_KEY=CHANGE_ME` şablonu yer almaktadır (`localhost:8045` erişilebilir; canlı görsel çağrıları için kullanıcı kendi anahtarını girebilir).
+1. **`.env` İçindeki Gerçek Proxy Anahtarı:** Lokal `.env` dosyasında `ANTIGRAVITY_PROXY_KEY=CHANGE_ME` şablonu yer almaktadır.
 
 ---
 
 ## 4. Bilinen Kısıtlar & Dikkat Edilecekler
 
-- `apps/api` geliştirme komutları mutlaka `apps/api/.venv/Scripts/...` ve `PYTHONPATH=apps` ile çalıştırılmalıdır.
+- `apps/api` komutları `apps/api/.venv/Scripts/...` ve `PYTHONPATH=apps` ile çalıştırılmalıdır.
 
 ---
 
-## 5. Sıradaki İlk İş (`Faz 4`)
+## 5. Sıradaki İlk İş (`Faz 5`)
 
-- **[`docs/DOK4_ADIM_ADIM_GELISTIRME_PLANI.md`](docs/DOK4_ADIM_ADIM_GELISTIRME_PLANI.md)** Bölüm 5'teki **FAZ 4 — `.PSD` Köprüsü (`ag-psd`), `< 2 MB` YouTube JPG Export & Video Kapak Resmi Modu (`T21`–`T23`)** aşamasını geliştirmek.
+- **[`docs/DOK4_ADIM_ADIM_GELISTIRME_PLANI.md`](docs/DOK4_ADIM_ADIM_GELISTIRME_PLANI.md)** Bölüm 5'teki **FAZ 5 — Logo Tasarımı & Tasarım Teorisi Rehberi Modu (`T24`–`T26`)** aşamasını geliştirmek.
