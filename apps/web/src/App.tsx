@@ -26,6 +26,14 @@ import {
   type LogoGenerateRequest,
 } from './components/modes/LogoStudioPanel.js';
 import {
+  CharacterModePanel,
+  buildCharacterScenePresetLayers,
+  type AddPropLayerRequest,
+  type HandGripStitchRequest,
+  type PosePresetId,
+  type PropLayerTransformPatch,
+} from './components/modes/CharacterModePanel.js';
+import {
   applyPalette603010ToScene,
   type Palette603010,
 } from './engine/commands/handlers/colorPaletteCommands.js';
@@ -82,6 +90,7 @@ export function App() {
   const [logoBrandName, setLogoBrandName] = useState('OtoResim');
   const [logoGenerating, setLogoGenerating] = useState(false);
   const [logoTracing, setLogoTracing] = useState(false);
+  const [characterStitching, setCharacterStitching] = useState(false);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const rendererRef = useRef<SkiaRenderer | null>(null);
   const ghostManagerRef = useRef<GhostPreviewManager | null>(null);
@@ -914,6 +923,97 @@ export function App() {
     }
   }, [dispatchCommand]);
 
+  const handleApplyCharacterPose = useCallback(
+    (presetId: PosePresetId) => {
+      const state = useStudioStore.getState();
+      const presetLayers = buildCharacterScenePresetLayers(presetId);
+      loadScene(
+        {
+          ...state.document,
+          mode: 'character',
+          layers: presetLayers,
+          version: state.document.version + 1,
+        },
+        state.projectId,
+      );
+    },
+    [loadScene],
+  );
+
+  const handleUpdatePropTransform = useCallback(
+    (layerId: string, patch: PropLayerTransformPatch) => {
+      const target = useStudioStore.getState().document.layers.find((l) => l.id === layerId);
+      if (!target) return;
+      handleUpdateLayer(layerId, {
+        transform: { ...target.transform, ...patch },
+      });
+    },
+    [handleUpdateLayer],
+  );
+
+  const handleAddPropLayer = useCallback(
+    (spec: AddPropLayerRequest) => {
+      dispatchCommand({
+        actor: 'user',
+        commandId: 'layer.create',
+        params: {
+          type: 'raster',
+          name: spec.name,
+          semanticRole: spec.semanticRole,
+          data: { independentProp: true, width: 320, height: 640 },
+        },
+      });
+    },
+    [dispatchCommand],
+  );
+
+  const handleStitchHandGrip = useCallback(
+    async (req: HandGripStitchRequest) => {
+      setCharacterStitching(true);
+      try {
+        const state = useStudioStore.getState();
+        const charLayer = state.document.layers.find((l) => l.id === req.targetLayerId);
+        const propLayer = state.document.layers.find((l) => l.id === req.propLayerId);
+        const charB64 = String(charLayer?.data?.rgbaB64 ?? '');
+        const propB64 = String(propLayer?.data?.rgbaB64 ?? '');
+        let upperFingerMaskPngB64 = '';
+        if (charB64 && propB64) {
+          try {
+            const res = await apiClient.visionCropStitch({
+              projectId: state.projectId,
+              targetLayerId: req.targetLayerId,
+              propLayerId: req.propLayerId,
+              characterPngB64: charB64,
+              propPngB64: propB64,
+              handBbox: [...req.handBbox],
+              prompt: req.prompt,
+              featherPx: 12,
+              useAi: false,
+            });
+            upperFingerMaskPngB64 = res.upperFingerMaskPngB64;
+          } catch {
+            upperFingerMaskPngB64 = '';
+          }
+        }
+        dispatchCommand({
+          actor: 'ai_agent',
+          commandId: 'canvas.crop_inpaint',
+          params: {
+            targetLayerId: req.targetLayerId,
+            propLayerId: req.propLayerId,
+            cropBox: req.contextCropBox,
+            handBbox: req.handBbox,
+            contextScale: req.contextScale,
+            upperFingerMaskPngB64,
+          },
+        });
+      } finally {
+        setCharacterStitching(false);
+      }
+    },
+    [dispatchCommand],
+  );
+
   return (
     <div className="studio-shell" data-project-id={projectId}>
       <TopHeaderBar
@@ -1064,6 +1164,23 @@ export function App() {
               onApplyPalette={handleApplyLogoPalette}
               isGenerating={logoGenerating}
               isTracing={logoTracing}
+            />
+          )}
+          {activeDisplayDoc.mode === 'character' && (
+            <CharacterModePanel
+              layers={activeDisplayDoc.layers}
+              selectedLayerId={selectedLayerId}
+              canvasWidth={activeDisplayDoc.width}
+              canvasHeight={activeDisplayDoc.height}
+              isStitching={characterStitching}
+              onApplyPosePreset={handleApplyCharacterPose}
+              onSelectLayer={selectLayer}
+              onToggleLayerVisible={handleToggleVisibility}
+              onUpdatePropTransform={handleUpdatePropTransform}
+              onAddPropLayer={handleAddPropLayer}
+              onStitchHandGrip={(req) => {
+                void handleStitchHandGrip(req);
+              }}
             />
           )}
           <RightPropertiesPanel

@@ -13,33 +13,33 @@
 
 | Alan | Değer |
 | :--- | :--- |
-| **Devir Numarası** | `#006` (**Devir #006 — Faz 5 Tasarım Teorisi Rehberi, VTracer SVG, SVG XSS Kalkanı & 4 Katmanlı Logo Stüdyosu TAMAMLANDI**) |
-| **Son Güncelleme Tarihi (ISO-8601)** | `2026-12-08T18:32:00+03:00` |
+| **Devir Numarası** | `#007` (**Devir #007 — Faz 6 Karakter Tasarımı Modu & `1.6x` Kırp-Oturt El Kavrama TAMAMLANDI**) |
+| **Son Güncelleme Tarihi (ISO-8601)** | `2026-12-08T18:38:00+03:00` |
 | **Ortam / Donanım** | `Windows 11`, `Intel i7-9700`, `16 GB RAM`, `NVIDIA GeForce GTX 1650 (4 GB VRAM)` (İzole portlar: PG `5439`, API `8010`, Web `5175`) |
-| **Mevcut Çalışma Aşaması** | `main` branch — **Faz 0..5 TAMAMLANDI**, **Faz 6'ya (Karakter Tasarımı Modu & `1.6x` Kırp-Oturt El Kavrama)** hazır. |
-| **Aktif Test Durumu** | `ruff: 0 hata` \| `pytest: 33/33 PASS` \| `npm run typecheck: 0 hata` \| `vitest: 52/52 PASS` \| `vite build: PASS` \| `Canlı PostgreSQL 16 + Proxy: 200 OK` |
+| **Mevcut Çalışma Aşaması** | `main` branch — **Faz 0..6 TAMAMLANDI**, **Faz 7'ye (Tauri Desktop, PWA, Sıfır Hosting Tünel & Playwright E2E)** hazır. |
+| **Aktif Test Durumu** | `ruff: 0 hata` \| `pytest: 38/38 PASS` \| `npm run typecheck: 0 hata` \| `vitest: 56/56 PASS` \| `vite build: PASS` \| `Canlı PostgreSQL 16 + Proxy: 200 OK` |
 
 ---
 
 ## 1.5. Ana Doküman Bağlantıları (Git İçi Göreceli Bağlantılar)
 
 - [`docs/DOK4_ADIM_ADIM_GELISTIRME_PLANI.md`](docs/DOK4_ADIM_ADIM_GELISTIRME_PLANI.md) — **Ana Mimari, Teknoloji Ağacı, Kurallar ve `Faz 0..7` Geliştirme Planı**
-- [`docs/test-raporlari/faz0-raporu.md`](docs/test-raporlari/faz0-raporu.md) – [`faz5-raporu.md`](docs/test-raporlari/faz5-raporu.md) — **Faz 0..5 Test ve Kalite Kapısı Raporları (`T01`–`T26`)**
+- [`docs/test-raporlari/faz0-raporu.md`](docs/test-raporlari/faz0-raporu.md) – [`faz6-raporu.md`](docs/test-raporlari/faz6-raporu.md) — **Faz 0..6 Test ve Kalite Kapısı Raporları (`T01`–`T29`)**
 
 ---
 
-## 2. Tamamlanan İşler Geçmişi (`Devir #001` – `Devir #006`)
+## 2. Tamamlanan İşler Geçmişi (`Devir #001` – `Devir #007`)
 
-### Devir #006 — Faz 5 (Logo Stüdyosu & Tasarım Teorisi Rehberi Modu)
-1. **Tasarım Teorisi & Çok Katmanlı SVG Motoru (`apps/api/agent/design_theory.py`, `routers/design_theory_router.py`):**
-   - `compute_60_30_10_palette` (`0.60/0.30/0.10`, HSL Tamamlayıcı/Benzer/Üçlü/Ayrık Tamamlayıcı), `wcag_contrast` (AA/AAA), `get_design_theory_catalog` (6 stil kartı + kurallar) ve `generate_multilayer_logo` (`outer_frame`, `main_symbol`, `effect_glow`, `typography`) (`T24`, `6/6 PASS`).
-2. **VTracer, SVG XSS Kalkanı & Logo Stüdyosu UI (`apps/web/src/`):**
-   - `colorPaletteCommands.ts`: `DOMPurify` SVG XSS koruması & `applyPalette603010ToScene` (`T25`).
-   - `workers/vtracer.worker.ts`: Connected-component SVG kontur çıkarıcı + sanitizasyon.
-   - `components/modes/LogoStudioPanel.tsx`: Çoklu kart stil birleştirici ve 4 katmanlı logo üretici (`T26`, `App.tsx` + `apiClient.ts` entegre, `vitest 52/52 PASS`).
+### Devir #007 — Faz 6 (Karakter Tasarımı Modu & `1.6x` Kırp-Oturt)
+1. **El Kavrama & Poz İskeleti Motoru (`apps/api/vision/crop_stitch.py`, `routers/character_router.py`):**
+   - `extract_character_pose_from_sketch` (Kırmızı/Yeşil/Mavi eksenler -> eklem açıları & pose tarifi, `T27`).
+   - `compute_context_crop_box` (`1.6x` bağlam kutusu) & `stitch_hand_grip` (`12px` Gaussian feather dikiş + `outside_max_diff == 0`, `T28`).
+   - `extract_upper_finger_mask`: Aksesuar katmanı bağımsız kalırken üst parmak örtme maskesi çıkarımı (`T29`, `pytest 38/38 PASS`).
+2. **Karakter Stüdyosu UI (`apps/web/src/components/modes/CharacterModePanel.tsx`, `App.tsx`, `apiClient.ts`):**
+   - 3 poz şablonu, bağımsız aksesuar yöneticisi, `"Eline Oturt (1.6x Kırp-Oturt)"` sihirbazı (`vitest 56/56 PASS`).
 
-### Devir #001 – #005 (`Faz 0..4`)
-- Altyapı/PostgreSQL 16 + CanvasKit/CommandBus/Studio UI + AI Yönetmen/`Q`/GhostPreview + Renkli Eskiz/Relight/Ayırıcı + `.PSD`/Video Kapak Modu.
+### Devir #001 – #006 (`Faz 0..5`)
+- Altyapı/PostgreSQL 16 + CanvasKit/CommandBus + AI Yönetmen/`Q`/GhostPreview + Renkli Eskiz/Relight/Ayırıcı + `.PSD`/Video Kapak + Logo/Tasarım Teorisi.
 
 ---
 
@@ -55,6 +55,6 @@
 
 ---
 
-## 5. Sıradaki İlk İş (`Faz 6`)
+## 5. Sıradaki İlk İş (`Faz 7` — Son Faz)
 
-- **[`docs/DOK4_ADIM_ADIM_GELISTIRME_PLANI.md`](docs/DOK4_ADIM_ADIM_GELISTIRME_PLANI.md)** Bölüm 5'teki **FAZ 6 — Karakter Tasarımı Modu & `1.6x` Kırp-Oturt El Kavrama (`T27`–`T29`)** aşamasını geliştirmek.
+- **[`docs/DOK4_ADIM_ADIM_GELISTIRME_PLANI.md`](docs/DOK4_ADIM_ADIM_GELISTIRME_PLANI.md)** Bölüm 5'teki **FAZ 7 — Çoklu Platform (`Tauri 2`), PWA, Sıfır Hosting Tünel & `Playwright` E2E (`T30`–`T32`)** aşamasını ve bilgisayarlar arası son `Devir #008` teslimini tamamlamak.

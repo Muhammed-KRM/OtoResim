@@ -11,6 +11,7 @@ from api.core.exceptions import OtoResimError
 from api.core.observability import correlation_id_ctx, get_correlation_id
 from api.db.log_repository import LogRepository
 from api.routers.agent_router import router as agent_router
+from api.routers.character_router import router as character_router
 from api.routers.design_theory_router import router as design_theory_router
 from api.routers.health_router import router as health_router
 from api.routers.logs_router import router as logs_router
@@ -89,6 +90,7 @@ def create_app() -> FastAPI:
     app.include_router(agent_router)
     app.include_router(vision_router)
     app.include_router(design_theory_router)
+    app.include_router(character_router)
     return app
 
 

@@ -517,4 +517,43 @@ export const apiClient = {
       correlationId,
     );
   },
+
+  visionCharacterPose(
+    payload: { projectId: string; sketchPngB64: string },
+    correlationId?: string,
+  ): Promise<Record<string, unknown>> {
+    return requestJson(
+      '/vision/character-pose',
+      { method: 'POST', body: JSON.stringify(payload) },
+      correlationId,
+    );
+  },
+
+  visionCropStitch(
+    payload: {
+      projectId: string;
+      targetLayerId?: string;
+      propLayerId?: string;
+      characterPngB64: string;
+      propPngB64: string;
+      handBbox: [number, number, number, number];
+      prompt?: string;
+      featherPx?: number;
+      useAi?: boolean;
+    },
+    correlationId?: string,
+  ): Promise<{
+    stitchedCharacterPngB64: string;
+    upperFingerMaskPngB64: string;
+    cropBox: number[];
+    outsideMaxDiff: number;
+    modelUsed: string;
+    correlationId: string;
+  }> {
+    return requestJson(
+      '/vision/crop-stitch',
+      { method: 'POST', body: JSON.stringify(payload) },
+      correlationId,
+    );
+  },
 };
