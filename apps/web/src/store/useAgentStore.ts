@@ -68,6 +68,7 @@ export interface AgentStoreState {
   setProgress: (stage: string | null, percent?: number) => void;
   setWsStatus: (status: WsStatus) => void;
   setError: (error: string | null) => void;
+  startNewChat: () => void;
   reset: () => void;
 }
 
@@ -222,6 +223,15 @@ export const useAgentStore = create<AgentStoreState>()((set) => ({
       lastError: error,
       ...(error ? { isLoading: false, progressStage: null, progressPercent: 0 } : {}),
     });
+  },
+
+  startNewChat: () => {
+    set((state) => ({
+      ...INITIAL_AGENT_STATE,
+      messages: [],
+      wsStatus: state.wsStatus,
+      deepThink: state.deepThink,
+    }));
   },
 
   reset: () => {

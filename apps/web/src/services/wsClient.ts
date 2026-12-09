@@ -69,6 +69,7 @@ export type StudioWsMessage =
 
 export interface StudioWsChatRequest {
   message: string;
+  history?: Array<{ role: string; content: string }>;
   sceneJson?: SceneDocument;
   snapshotBase64?: string;
   deepThink?: boolean;
@@ -178,17 +179,38 @@ export function parseStudioWsMessage(raw: unknown): StudioWsMessage | null {
   }
 
   switch (msgType as StudioWsMessage['type']) {
-    case 'step_progress':
+    case 'step_progress': {
+      const rawStep =
+        typeof obj.stage === 'string' && obj.stage.length > 0
+          ? obj.stage
+          : typeof obj.step === 'string'
+            ? obj.step
+            : 'working';
+      let stageLabel = rawStep;
+      let fallbackPercent: number | undefined;
+      if (rawStep === 'intent_check') {
+        stageLabel = 'Niyet analiz ediliyor';
+        fallbackPercent = 38;
+      } else if (rawStep === 'orchestrating') {
+        stageLabel = 'Tasarım katmanları üretiliyor';
+        fallbackPercent = 68;
+      } else if (rawStep === 'verifying') {
+        stageLabel = 'Görsel kalite doğrulanıyor';
+        fallbackPercent = 90;
+      }
       return {
         type: 'step_progress',
-        stage: typeof obj.stage === 'string' ? obj.stage : 'working',
+        stage: stageLabel,
         ...(typeof obj.percent === 'number' && Number.isFinite(obj.percent)
           ? { percent: Math.max(0, Math.min(100, obj.percent)) }
-          : {}),
+          : fallbackPercent !== undefined
+            ? { percent: fallbackPercent }
+            : {}),
         ...(typeof obj.message === 'string' ? { message: obj.message } : {}),
         ...(typeof obj.modelUsed === 'string' ? { modelUsed: obj.modelUsed } : {}),
         ...(typeof obj.correlationId === 'string' ? { correlationId: obj.correlationId } : {}),
       };
+    }
 
     case 'ghost_patch': {
       const rawPatch =
@@ -397,6 +419,9 @@ export class StudioWsClient {
       message: request.message,
       deepThink: Boolean(request.deepThink),
     };
+    if (request.history !== undefined) {
+      payload.history = request.history;
+    }
     if (request.sceneJson !== undefined) {
       payload.sceneJson = request.sceneJson;
     }

@@ -236,10 +236,22 @@ async def agent_ws_session(
 
     async def _run_chat_task(msg_data: dict[str, Any]) -> None:
         cid = get_correlation_id()
+        raw_history = msg_data.get("history")
+        clean_history: list[dict[str, str]] | None = None
+        if isinstance(raw_history, list):
+            clean_history = [
+                {
+                    "role": str(item.get("role") or ""),
+                    "content": str(item.get("content") or ""),
+                }
+                for item in raw_history
+                if isinstance(item, dict) and item.get("content")
+            ]
         try:
             result = await orchestrator.run_turn(
                 project_id=project_id,
                 message=str(msg_data.get("message") or ""),
+                history=clean_history,
                 scene_json=msg_data.get("sceneJson"),
                 snapshot_base64=msg_data.get("snapshotBase64"),
                 deep_think=bool(msg_data.get("deepThink", False)),

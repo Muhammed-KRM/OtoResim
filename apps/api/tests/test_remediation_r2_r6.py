@@ -455,3 +455,147 @@ async def test_r6_pose_to_character_and_prop_endpoint(
         det_char = _decode_b64_rgba(no_prop_body["characterPngB64"])
         assert det_char.shape == (160, 160, 4)
         assert int(det_char[:, :, 3].max()) == 255
+
+
+@pytest.mark.asyncio
+async def test_director_strips_recipe_meta_preserves_long_user_history_and_avoids_otoresim(
+    db_session_factory: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured_prompts: list[str] = []
+    icon_b64 = _make_subject_on_solid_backdrop(120, (15, 23, 42), (232, 178, 4))
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if ":generateContent" in url:
+            body = json.loads(request.content.decode("utf-8"))
+            captured_prompts.append(str(body["contents"][0]["parts"][0]["text"]))
+            return httpx.Response(
+                200,
+                json={
+                    "candidates": [
+                        {
+                            "content": {
+                                "parts": [
+                                    {"inlineData": {"mimeType": "image/png", "data": icon_b64}}
+                                ]
+                            }
+                        }
+                    ]
+                },
+            )
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "message": {
+                            "role": "assistant",
+                            "content": '{"intent": "edit", "complexity": "routine"}',
+                        }
+                    }
+                ]
+            },
+        )
+
+    log_repo = LogRepository(session_factory=db_session_factory)
+    monkeypatch.setattr("api.core.observability.LogRepository", lambda: log_repo)
+    proxy = AntigravityProxyClient(transport=httpx.MockTransport(handler), log_repo=log_repo)
+    orchestrator = DesignDirectorOrchestrator(proxy_client=proxy, log_repo=log_repo)
+
+    long_history: list[dict[str, str]] = [
+        {
+            "role": "user",
+            "content": (
+                "Ben bir logo yapmak istiyorum bu Masabaşı Kulübü adında "
+                "kutu oyunu kulübü logosu bukalemun maskot ve M harfi HEX: #E8B204"
+            ),
+        },
+        {"role": "assistant", "content": "Öneri seçenekleri hazırlandı."},
+    ]
+    for _ in range(6):
+        long_history.append({"role": "user", "content": "Bu tarifi şimdi tuvale çiz"})
+        long_history.append({"role": "assistant", "content": "Önizleme hazırlandı."})
+
+    res = await orchestrator.run_turn(
+        project_id="proj-long-hist",
+        message="Bu tarifi şimdi tuvale çiz",
+        history=long_history,
+        scene_json={"mode": "logo", "width": 1920, "height": 1080, "layers": []},
+    )
+    assert len(captured_prompts) == 1
+    prompt_used = captured_prompts[0]
+    assert "bukalemun" in prompt_used.lower()
+    assert "chameleon mascot" in prompt_used.lower()
+    assert "do not depict food, soup, cooking recipes" in prompt_used.lower()
+    assert "bu tarifi şimdi tuvale çiz" not in prompt_used.lower()
+
+    patch = res["ghostPatch"]
+    assert patch is not None
+    text_cmds = [c for c in patch["commands"] if c["commandId"] == "text.create"]
+    assert len(text_cmds) == 1
+    assert text_cmds[0]["params"]["text"] == "MASABAŞI KULÜBÜ"
+
+    # Marka adi hic verilmediginde rastgele "OTO RESIM" yazisi basmamali
+    captured_prompts.clear()
+    res_no_brand = await orchestrator.run_turn(
+        project_id="proj-no-brand",
+        message="Minimalist altın bukalemun logosu çiz",
+        history=[],
+        scene_json={"mode": "logo", "width": 1920, "height": 1080, "layers": []},
+    )
+    patch_nb = res_no_brand["ghostPatch"]
+    assert patch_nb is not None
+    assert not any(
+        c["commandId"] == "text.create" and "OTO RESIM" in str(c["params"].get("text", "")).upper()
+        for c in patch_nb["commands"]
+    )
+
+
+def test_ws_session_forwards_history_to_orchestrator(
+    db_session_factory: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from fastapi.testclient import TestClient
+
+    captured_histories: list[Any] = []
+    empty_proxy = AntigravityProxyClient(
+        transport=httpx.MockTransport(lambda _r: httpx.Response(200, json={}))
+    )
+    app, _ = _build_test_app(
+        db_session_factory,
+        empty_proxy,
+        monkeypatch,
+    )
+
+    class SpyOrchestrator:
+        async def run_turn(self, **kwargs: Any) -> dict[str, Any]:
+            captured_histories.append(kwargs.get("history"))
+            return {
+                "reply": "Tamam",
+                "ghostPatch": None,
+                "clarificationOptions": [],
+                "executedVerification": False,
+                "modelUsed": "spy",
+                "correlationId": "cid-ws-hist",
+            }
+
+    from api.routers.agent_router import get_orchestrator
+
+    app.dependency_overrides[get_orchestrator] = lambda: SpyOrchestrator()
+    client = TestClient(app)
+    with client.websocket_connect("/ws/session/proj-ws-hist") as ws:
+        ws.send_json(
+            {
+                "type": "chat",
+                "message": "Bu tarifi şimdi tuvale çiz",
+                "history": [{"role": "user", "content": "Masabaşı Kulübü bukalemun logosu"}],
+                "sceneJson": {"mode": "logo", "width": 1920, "height": 1080, "layers": []},
+            }
+        )
+        msg = ws.receive_json()
+        assert msg["type"] == "chat_result"
+    assert len(captured_histories) == 1
+    assert captured_histories[0] == [
+        {"role": "user", "content": "Masabaşı Kulübü bukalemun logosu"}
+    ]

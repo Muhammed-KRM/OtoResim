@@ -9,6 +9,7 @@ import {
   Crosshair,
   Layers,
   Loader2,
+  MessageSquarePlus,
   Paintbrush,
   Send,
   Sparkles,
@@ -19,6 +20,7 @@ import {
   X,
 } from 'lucide-react';
 import type { SketchSemanticColor } from '../../engine/commands/handlers/layerCommands.js';
+import { useAgentStore } from '../../store/useAgentStore.js';
 import type {
   AgentChatMessage,
   PendingGhostPatchView,
@@ -73,6 +75,7 @@ export interface LeftDirectorPanelProps {
   onDraftChange?: (text: string) => void;
   onSendMessage: (text: string) => void;
   onCancelMessage?: () => void;
+  onNewChat?: () => void;
   onAcceptPatch: (patchId: string) => void;
   onRejectPatch: (patchId: string) => void;
   onApplyQaSuggestion?: (patch: DirectorSuggestedPatch) => void;
@@ -136,6 +139,7 @@ export function LeftDirectorPanel({
   onDraftChange,
   onSendMessage,
   onCancelMessage,
+  onNewChat,
   onAcceptPatch,
   onRejectPatch,
   onApplyQaSuggestion,
@@ -304,6 +308,31 @@ export function LeftDirectorPanel({
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            <button
+              type="button"
+              className="studio-btn"
+              title="Yeni Sohbet Başlat (sohbet geçmişini temizler)"
+              aria-label="Yeni Sohbet Başlat"
+              onClick={() => {
+                if (onNewChat) {
+                  onNewChat();
+                } else {
+                  useAgentStore.getState().startNewChat();
+                }
+              }}
+              style={{
+                height: 26,
+                padding: '0 8px',
+                fontSize: 11,
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 4,
+              }}
+            >
+              <MessageSquarePlus size={12} aria-hidden="true" />
+              <span>Yeni Sohbet</span>
+            </button>
+
             <span
               className={`studio-badge ${
                 wsStatus === 'connected'
@@ -803,7 +832,7 @@ export function LeftDirectorPanel({
               <button
                 type="button"
                 className="studio-btn studio-btn-primary"
-                disabled={isLoading || pendingPatch.status !== 'pending'}
+                disabled={pendingPatch.status !== 'pending'}
                 onClick={() => onAcceptPatch(pendingPatch.patchId)}
                 style={{ flex: 1, height: 28, fontSize: 11 }}
               >
@@ -814,7 +843,7 @@ export function LeftDirectorPanel({
                 type="button"
                 className="studio-btn"
                 aria-label="Reddet"
-                disabled={isLoading || pendingPatch.status !== 'pending'}
+                disabled={pendingPatch.status !== 'pending'}
                 onClick={() => onRejectPatch(pendingPatch.patchId)}
                 style={{ height: 28, fontSize: 11 }}
               >

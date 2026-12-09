@@ -493,6 +493,8 @@ export function App() {
           staged?.appliedCommands && staged.appliedCommands.length > 0
             ? staged.appliedCommands
             : commands;
+        clearAgentProgressTimers();
+        store.setProgress('Görsel kalite doğrulanıyor', 90);
         store.setPendingPatch({
           patchId: msg.patch.patchId,
           summary: msg.patch.summary,
@@ -982,6 +984,27 @@ export function App() {
     }
   }, []);
 
+  const handleNewAgentChat = useCallback(() => {
+    clearAgentProgressTimers();
+    agentAbortRef.current?.abort();
+    agentAbortRef.current = null;
+    if (wsPendingTurnRef.current) {
+      const pending = wsPendingTurnRef.current;
+      wsPendingTurnRef.current = null;
+      pending.reject(new DOMException('The operation was aborted', 'AbortError'));
+    }
+    ghostManagerRef.current?.reject();
+    stagedPreviewDocRef.current = null;
+    setStagedPreviewDoc(null);
+    const st = useStudioStore.getState();
+    rendererRef.current?.renderScene(st.document, {
+      selectedLayerId: st.selectedLayerId,
+      activeTool: st.activeTool,
+      transientOverlay: transientOverlayRef.current,
+    });
+    useAgentStore.getState().startNewChat();
+  }, [clearAgentProgressTimers]);
+
   const handleSendAgentMessage = useCallback(
     async (text: string) => {
       agentAbortRef.current?.abort();
@@ -1036,6 +1059,31 @@ export function App() {
           ? { ...modelOverridesRef.current }
           : undefined;
 
+      const priorHistory = useAgentStore
+        .getState()
+        .messages.filter(
+          (m) => m.id !== userMsg.id && (m.role === 'user' || m.role === 'assistant'),
+        )
+        .slice(-24)
+        .map((m) => ({ role: m.role, content: m.content }));
+
+      const trimmedLogoBrand = logoBrandName.trim();
+      const hasCustomBrand =
+        trimmedLogoBrand.length > 0 &&
+        !['otoresim', 'oto resim', 'yeni otoresim projesi'].includes(
+          trimmedLogoBrand.toLocaleLowerCase('tr-TR'),
+        );
+      const hasCustomPrimaryHex =
+        studio.document.mode === 'logo' &&
+        /^#[0-9A-F]{6}$/i.test(logoPrimaryHex) &&
+        logoPrimaryHex.toUpperCase() !== '#1E3A8A';
+
+      const scenePayload = {
+        ...studio.document,
+        ...(hasCustomBrand ? { brandName: trimmedLogoBrand } : {}),
+        ...(hasCustomPrimaryHex ? { primaryHex: logoPrimaryHex.toUpperCase() } : {}),
+      };
+
       try {
         let response: WsChatCompletionPayload | null = null;
         const wsClient = wsClientRef.current;
@@ -1059,7 +1107,8 @@ export function App() {
 
           const sentOverWs = wsClient.sendChat({
             message: text,
-            sceneJson: studio.document,
+            history: priorHistory,
+            sceneJson: scenePayload,
             snapshotBase64,
             deepThink: store.deepThink,
             modelOverrides: activeOverrides,
@@ -1075,20 +1124,12 @@ export function App() {
 
         // WS bağlı değilse veya gönderilemediyse REST + AbortController fallback
         if (!response) {
-          const priorHistory = useAgentStore
-            .getState()
-            .messages.filter(
-              (m) => m.id !== userMsg.id && (m.role === 'user' || m.role === 'assistant'),
-            )
-            .slice(-10)
-            .map((m) => ({ role: m.role, content: m.content }));
-
           response = await apiClient.agentChat(
             {
               projectId: studio.projectId,
               message: text,
               history: priorHistory,
-              sceneJson: studio.document,
+              sceneJson: scenePayload,
               snapshotBase64,
               deepThink: store.deepThink,
               ...(activeOverrides ? { modelOverrides: activeOverrides } : {}),
@@ -1171,7 +1212,7 @@ export function App() {
         store.setProgress(null, 0);
       }
     },
-    [clearAgentProgressTimers, renderSnapshot],
+    [clearAgentProgressTimers, logoBrandName, logoPrimaryHex, renderSnapshot],
   );
 
   // [Renk Eskiz] sekmesi -> eskiz PNG + arka plan PNG -> /vision/sketch-to-layers (useAi: true)
@@ -2637,6 +2678,7 @@ export function App() {
             void handleSendAgentMessage(text);
           }}
           onCancelMessage={handleCancelAgentMessage}
+          onNewChat={handleNewAgentChat}
           onAcceptPatch={() => handleAcceptPatch()}
           onRejectPatch={() => handleRejectPatch()}
           onApplyQaSuggestion={handleApplyQaSuggestion}

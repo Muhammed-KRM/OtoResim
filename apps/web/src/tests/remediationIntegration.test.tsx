@@ -836,4 +836,59 @@ describe('OtoResim Remediation R1–R6 End-to-End Integration Suite', () => {
       expect(layersNow[propIdx]?.locked).toBe(false);
     });
   });
+
+  it('resets persisted chat & preview with Yeni Sohbet button and keeps preview actions unlocked while verifying', async () => {
+    useAgentStore.getState().addMessage({
+      role: 'user',
+      content: 'Masabaşı Kulübü için altın bukalemun logo tasarla',
+    });
+    useAgentStore.getState().addMessage({
+      role: 'assistant',
+      content: 'Önce stil seçeneklerini netleştirelim.',
+    });
+    useAgentStore.getState().setPendingPatch({
+      patchId: 'patch-unlock-1',
+      summary: 'Test Önizleme Yaması',
+      rationale: 'Kalite kontrolü sürerken de uygulanabilmeli.',
+      commands: [],
+      status: 'pending',
+    });
+    useAgentStore.getState().setLoading(true);
+    useAgentStore.getState().setProgress('Görsel kalite doğrulanıyor', 90);
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          status: 'ok',
+          database: 'postgresql',
+          dbConnected: true,
+          proxyReachable: true,
+        }),
+      }),
+    );
+
+    render(<App />);
+
+    expect(
+      screen.getByText('Masabaşı Kulübü için altın bukalemun logo tasarla'),
+    ).toBeInTheDocument();
+
+    // Yükleme %90 doğrulama aşamasındayken bile Onayla ve Uygula kilitlenmemeli
+    const acceptBtn = screen.getByRole('button', { name: /Onayla ve Uygula/i });
+    expect(acceptBtn).not.toBeDisabled();
+
+    // Yeni Sohbet Başlat butonuna basınca mesajlar ve bekleyen yama sıfırlanmalı
+    fireEvent.click(screen.getByRole('button', { name: 'Yeni Sohbet Başlat' }));
+
+    await waitFor(() => {
+      expect(
+        screen.queryByText('Masabaşı Kulübü için altın bukalemun logo tasarla'),
+      ).not.toBeInTheDocument();
+      expect(useAgentStore.getState().messages).toHaveLength(0);
+      expect(useAgentStore.getState().pendingPatch).toBeNull();
+    });
+  });
 });

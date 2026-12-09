@@ -105,6 +105,123 @@ def _is_clear_canvas_request(message: str) -> bool:
     return any(phrase in ascii_norm for phrase in clear_phrases)
 
 
+_META_DRAW_PHRASE_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(
+        r"\bbu\s+tarifi\s+(?:şimdi|simdi|hemen)?\s*"
+        r"(?:tuvale\s+)?(?:çiz|ciz|uygula|üret|uret)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(r"\b(?:şimdi|simdi|hemen)\s+tuvale\s+(?:çiz|ciz|uygula)\b", re.IGNORECASE),
+    re.compile(r"\b(?:bu|şu|su)\s+tarifi\b", re.IGNORECASE),
+    re.compile(r"\btuvale\s+(?:çiz|ciz|uygula)\b", re.IGNORECASE),
+    re.compile(r"\b(?:tekrar|yeniden)\s+dene\b", re.IGNORECASE),
+    re.compile(r"\btarif(?:i|ini|ine)?\b", re.IGNORECASE),
+)
+
+_CULINARY_KEYWORDS: tuple[str, ...] = (
+    "yemek",
+    "aşçı",
+    "asci",
+    "mutfak",
+    "restoran",
+    "lokanta",
+    "çorba",
+    "corba",
+    "pasta",
+    "fırın",
+    "firin",
+    "kahve",
+    "cafe",
+    "kafe",
+    "chef",
+    "kitchen",
+    "food",
+    "soup",
+)
+
+_BRAND_STOP_WORDS: frozenset[str] = frozenset(
+    {
+        "ben",
+        "bir",
+        "bu",
+        "şu",
+        "su",
+        "minimal",
+        "modern",
+        "yeni",
+        "güzel",
+        "guzel",
+        "oto",
+        "otoresim",
+        "oto resim",
+        "yeni otoresim projesi",
+    }
+)
+
+
+def _strip_meta_draw_commands(text: str, *, keep_tarif_word: bool = False) -> str:
+    cleaned = text
+    for pattern in _META_DRAW_PHRASE_PATTERNS:
+        if keep_tarif_word and "tarif" in pattern.pattern:
+            continue
+        cleaned = pattern.sub(" ", cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip(" ,.;:-\n\t")
+    return cleaned
+
+
+def _collect_substantive_user_context(
+    history: list[dict[str, str]] | None,
+    message: str,
+) -> str:
+    """Tekrar eden meta-komutlari dislayip kullanicinin gercek tasarim tarifini toplar."""
+    raw_user_turns: list[str] = []
+    if isinstance(history, list):
+        for item in history[-30:]:
+            if not isinstance(item, dict) or item.get("role") != "user":
+                continue
+            content = str(item.get("content") or "").strip()
+            if content:
+                raw_user_turns.append(content)
+    if message.strip():
+        raw_user_turns.append(message.strip())
+
+    combined_raw_lower = " ".join(raw_user_turns).lower()
+    has_culinary = any(k in combined_raw_lower for k in _CULINARY_KEYWORDS)
+
+    substantive_parts: list[str] = []
+    seen_norm: set[str] = set()
+    for turn in raw_user_turns:
+        cleaned = _strip_meta_draw_commands(turn, keep_tarif_word=has_culinary)
+        if not cleaned or len(cleaned) < 4:
+            continue
+        norm = cleaned.lower()
+        if norm in seen_norm:
+            continue
+        seen_norm.add(norm)
+        substantive_parts.append(cleaned)
+
+    if not substantive_parts:
+        return "modern geometric brand emblem icon, minimalist clean vector symbol"
+
+    joined = " | ".join(substantive_parts)
+    # Gorsel modele yardimci temiz Ingilizce tasarım ipuclari ekle
+    hints: list[str] = []
+    j_lower = joined.lower()
+    if "bukalemun" in j_lower:
+        hints.append("chameleon mascot")
+    if any(
+        k in j_lower for k in ("kutu oyunu", "masa oyunu", "masabaşı", "masabasi")
+    ):
+        hints.append("board game club emblem")
+    if "geometrik" in j_lower:
+        hints.append("geometric vector style")
+    if "minimal" in j_lower:
+        hints.append("minimalist clean silhouette")
+    if hints:
+        return f"{joined} ({', '.join(hints)})"
+    return joined
+
+
 def _should_generate_image_asset(
     message: str,
     mode: str,
@@ -116,7 +233,13 @@ def _should_generate_image_asset(
         return False
     combined = lowered
     if isinstance(history, list):
-        recent = " ".join(str(h.get("content") or "").lower() for h in history[-4:])
+        user_turns = [
+            str(h.get("content") or "").lower()
+            for h in history[-24:]
+            if isinstance(h, dict) and h.get("role") == "user"
+        ]
+        fallback_recent = [str(h.get("content") or "").lower() for h in history[-8:]]
+        recent = " ".join(user_turns[-12:] if user_turns else fallback_recent)
         combined = f"{recent} {lowered}"
     if mode in ("logo", "character"):
         return True
@@ -141,16 +264,26 @@ def _extract_primary_hex_from_text(text: str, fallback: str = "#E8B204") -> str:
     return f"#{m.group(1).upper()}" if m else fallback
 
 
-def _extract_brand_title_from_text(text: str) -> str:
-    m = re.search(
+def _extract_brand_title_from_text(text: str, scene_brand_name: str = "") -> str:
+    patterns = (
         r"(?:bu|marka(?:\s+adı)?(?:\s*[:=])?)\s+"
         r"([A-Za-zÇĞİÖŞÜçğıöşü0-9]+(?:\s+[A-Za-zÇĞİÖŞÜçğıöşü0-9]+){0,2})\s+"
-        r"(?:adında|isimli|kulübü)",
-        text,
-        re.IGNORECASE,
+        r"(?:adında|isimli)",
+        r"(?:bu|marka(?:\s+adı)?(?:\s*[:=])?)\s+"
+        r"([A-Za-zÇĞİÖŞÜçğıöşü0-9]+(?:\s+[A-Za-zÇĞİÖŞÜçğıöşü0-9]+){0,2})\s+"
+        r"kulübü",
+        r"marka\s+adı\s*[:=]\s*['\"]?([A-Za-zÇĞİÖŞÜçğıöşü0-9]+(?:\s+[A-Za-zÇĞİÖŞÜçğıöşü0-9]+){0,2})['\"]?",
     )
-    if m and m.group(1).strip():
-        return m.group(1).strip()
+    for pat in patterns:
+        m = re.search(pat, text, re.IGNORECASE)
+        if m and m.group(1).strip():
+            candidate = m.group(1).strip()
+            if candidate.lower() not in _BRAND_STOP_WORDS and len(candidate) >= 2:
+                return candidate
+
+    cleaned_scene_brand = scene_brand_name.strip()
+    if cleaned_scene_brand and cleaned_scene_brand.lower() not in _BRAND_STOP_WORDS:
+        return cleaned_scene_brand
     return ""
 
 
@@ -688,16 +821,20 @@ class DesignDirectorOrchestrator:
                 }
             )
 
-        history_text = " ".join(
-            str(h.get("content") or "") for h in (history or [])[-8:] if isinstance(h, dict)
-        )
-        full_context_text = f"{history_text}\n{message}".strip()
+        user_history_text = _collect_substantive_user_context(history, message)
+        full_context_text = user_history_text
 
         if should_gen_image:
             canvas_w = int(safe_scene.get("width") or 1920)
             canvas_h = int(safe_scene.get("height") or 1080)
-            accent_hex = _extract_primary_hex_from_text(full_context_text, "#E8B204")
-            brand_title = _extract_brand_title_from_text(full_context_text)
+            scene_primary_hex = str(safe_scene.get("primaryHex") or "").strip()
+            has_valid_scene_hex = bool(re.match(r"^#[0-9a-fA-F]{6}$", scene_primary_hex))
+            fallback_hex = scene_primary_hex if has_valid_scene_hex else "#E8B204"
+            accent_hex = _extract_primary_hex_from_text(full_context_text, fallback_hex)
+            brand_title = _extract_brand_title_from_text(
+                full_context_text,
+                scene_brand_name=str(safe_scene.get("brandName") or ""),
+            )
             rare_font = _pick_rare_font_for_context(full_context_text)
             bg_hex = "#0F172A"
             if any(k in full_context_text.lower() for k in ("kahve", "kahverengi")):
@@ -705,10 +842,20 @@ class DesignDirectorOrchestrator:
             elif any(k in full_context_text.lower() for k in ("açık", "acik", "krem", "beyaz")):
                 bg_hex = "#F8FAFC"
 
+            is_culinary = any(k in full_context_text.lower() for k in _CULINARY_KEYWORDS)
+            negative_guard = (
+                ""
+                if is_culinary
+                else (
+                    "Do NOT depict food, soup, cooking recipes, chefs, "
+                    "kitchens, or painter easels. "
+                )
+            )
             img_prompt = (
                 "Isolated central mascot/subject illustration ONLY, STRICTLY NO TEXT, NO LETTERS, "
                 "NO BORDER FRAME, centered on flat solid #0F172A backdrop. "
-                f"Primary accent color {accent_hex}. Subject brief: {full_context_text[:700]}. "
+                f"Primary accent color {accent_hex}. {negative_guard}"
+                f"Subject brief: {full_context_text[:700]}. "
                 "Crisp vector-style silhouette, clean edges, high contrast, "
                 "studio quality, no watermark."
             )
@@ -824,8 +971,8 @@ class DesignDirectorOrchestrator:
                         }
                     )
 
-                    if brand_title or mode == "logo":
-                        display_title = (brand_title or "OTO RESIM").upper()
+                    if brand_title:
+                        display_title = brand_title.upper()
                         text_layer_id = f"text-brand-{cid[:8]}"
                         img_commands.append(
                             {
@@ -978,7 +1125,7 @@ class DesignDirectorOrchestrator:
         system_prompt = _DISCOVER_SYSTEM_PROMPT if is_discovery else _DIRECTOR_SYSTEM_PROMPT
         chat_messages: list[dict[str, Any]] = [{"role": "system", "content": system_prompt}]
         if isinstance(history, list):
-            for item in history[-10:]:
+            for item in history[-24:]:
                 if not isinstance(item, dict):
                     continue
                 role = item.get("role")
