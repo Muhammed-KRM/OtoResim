@@ -93,6 +93,158 @@ def _parse_bbox(raw_bbox: Any, img_w: int, img_h: int) -> tuple[int, int, int, i
     return (x1, y1, x2 - x1, y2 - y1)
 
 
+def _compute_tight_bbox(mask_bool: np.ndarray) -> tuple[int, int, int, int] | None:
+    if not np.any(mask_bool):
+        return None
+    ys, xs = np.where(mask_bool)
+    x1, x2 = int(xs.min()), int(xs.max())
+    y1, y2 = int(ys.min()), int(ys.max())
+    return (x1, y1, x2 - x1 + 1, y2 - y1 + 1)
+
+
+def split_graphic_into_sublayers(
+    image_rgba: np.ndarray,
+    *,
+    base_name: str = "Logo",
+) -> list[dict[str, Any]]:
+    """Cok tonlu/parcali bir RGBA logoyu sifir piksel kaybiyla renk ve bolum katmanlarina ayirir.
+
+    Not: Her on plan pikseli tam olarak tek bir alt katmana atanir (Partition of Unity),
+    boylece alt katmanlar ust uste bindirildiginde orijinal piksel verisi %100 korunur.
+    """
+    if image_rgba.ndim != 3 or image_rgba.shape[2] != 4:
+        return []
+
+    img_h, img_w = image_rgba.shape[:2]
+    alpha = image_rgba[:, :, 3]
+    fg_mask = alpha > 12
+    fg_count = int(np.sum(fg_mask))
+    if fg_count < 16:
+        return []
+
+    rgb = image_rgba[:, :, :3]
+    fg_rgb = rgb[fg_mask].astype(np.float32)
+    rgb_std = float(np.mean(np.std(fg_rgb, axis=0)))
+
+    # Tek renkli sentetik sekillerde mevcut tek-katman davranisini koru
+    if rgb_std < 10.0:
+        bbox = _compute_tight_bbox(fg_mask)
+        if bbox is None:
+            return []
+        return [
+            {
+                "type": "foreground_object",
+                "label": f"{base_name} Özne",
+                "semanticRole": "subject",
+                "bbox": bbox,
+                "area": fg_count,
+                "mask": fg_mask,
+                "explicit_z": 1,
+            }
+        ]
+
+    # CIE-LAB uzayinda K=3 deterministik renk/parlaklik kumeleme
+    lab_img = cv2.cvtColor(rgb, cv2.COLOR_RGB2LAB)
+    fg_lab = lab_img[fg_mask].astype(np.float32)
+    cv2.setRNGSeed(42)
+    criteria = (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 20, 0.5)
+    _, labels_1d, centers = cv2.kmeans(
+        fg_lab,
+        3,
+        None,
+        criteria,
+        3,
+        cv2.KMEANS_PP_CENTERS,
+    )
+    labels_flat = labels_1d.ravel()
+    # Parlaklik (L) ve koyuluga gore siralama: 0=en koyu (kahverengi/kontur), 1=orta, 2=parlak altin
+    order_by_l = np.argsort(centers[:, 0])
+    dark_id = int(order_by_l[0])
+    mid_id = int(order_by_l[1])
+    bright_id = int(order_by_l[2])
+
+    fg_ys, fg_xs = np.where(fg_mask)
+    dark_mask = np.zeros((img_h, img_w), dtype=bool)
+    mid_mask = np.zeros((img_h, img_w), dtype=bool)
+    bright_mask = np.zeros((img_h, img_w), dtype=bool)
+
+    dark_sel = labels_flat == dark_id
+    mid_sel = labels_flat == mid_id
+    bright_sel = labels_flat == bright_id
+
+    dark_mask[fg_ys[dark_sel], fg_xs[dark_sel]] = True
+    mid_mask[fg_ys[mid_sel], fg_xs[mid_sel]] = True
+    bright_mask[fg_ys[bright_sel], fg_xs[bright_sel]] = True
+
+    light_surface_mask = mid_mask | bright_mask
+    min_part_area = max(12, int(0.008 * fg_count))
+
+    sublayers: list[dict[str, Any]] = []
+    # Yuksek grafiklerde dikey orta bel noktasini (ust figur vs alt kaide/masa) kontrol et
+    if img_h >= 96 and int(np.sum(light_surface_mask)) >= min_part_area * 2:
+        row_counts = np.sum(light_surface_mask, axis=1)
+        y_start = int(img_h * 0.30)
+        y_end = max(y_start + 1, int(img_h * 0.68))
+        search_band = row_counts[y_start:y_end]
+        split_y = y_start + int(np.argmin(search_band))
+
+        upper_gold = light_surface_mask.copy()
+        upper_gold[split_y:, :] = False
+        lower_gold = light_surface_mask.copy()
+        lower_gold[:split_y, :] = False
+
+        if int(np.sum(upper_gold)) >= min_part_area and int(np.sum(lower_gold)) >= min_part_area:
+            candidates_spec = [
+                (f"{base_name} · Alt Sembol / Kaide", "subject_lower", lower_gold, 1),
+                (f"{base_name} · Üst Figür", "subject_upper", upper_gold, 2),
+                (f"{base_name} · Kahverengi & Koyu Detaylar", "detail_shadow", dark_mask, 3),
+            ]
+        else:
+            candidates_spec = [
+                (f"{base_name} · Kehribar Gölge Yüzeyler", "midtone_surface", mid_mask, 1),
+                (f"{base_name} · Canlı Altın Yüzeyler", "highlight_surface", bright_mask, 2),
+                (f"{base_name} · Kahverengi & Koyu Detaylar", "detail_shadow", dark_mask, 3),
+            ]
+    else:
+        candidates_spec = [
+            (f"{base_name} · Kehribar Gölge Yüzeyler", "midtone_surface", mid_mask, 1),
+            (f"{base_name} · Canlı Altın Yüzeyler", "highlight_surface", bright_mask, 2),
+            (f"{base_name} · Kahverengi & Koyu Detaylar", "detail_shadow", dark_mask, 3),
+        ]
+
+    used_mask = np.zeros((img_h, img_w), dtype=bool)
+    for label, role, mask_bool, z_idx in candidates_spec:
+        part_area = int(np.sum(mask_bool))
+        if part_area < 4:
+            continue
+        bbox = _compute_tight_bbox(mask_bool)
+        if bbox is None:
+            continue
+        used_mask |= mask_bool
+        sublayers.append(
+            {
+                "type": "foreground_object",
+                "label": label,
+                "semanticRole": role,
+                "bbox": bbox,
+                "area": part_area,
+                "mask": mask_bool,
+                "explicit_z": z_idx,
+            }
+        )
+
+    # Kucuk artakalan pikseller varsa sifir piksel kaybi icin son katmana ekle
+    leftover = fg_mask & (~used_mask)
+    if np.any(leftover) and sublayers:
+        sublayers[-1]["mask"] = sublayers[-1]["mask"] | leftover
+        sublayers[-1]["area"] = int(np.sum(sublayers[-1]["mask"]))
+        bbox = _compute_tight_bbox(sublayers[-1]["mask"])
+        if bbox is not None:
+            sublayers[-1]["bbox"] = bbox
+
+    return sublayers
+
+
 def _detect_foreground_candidates(image_rgba: np.ndarray) -> list[dict[str, Any]]:
     """Proxy yokken bagli bilesen / kontur analiziyle on plan nesne maskelerini bulur."""
     img_h, img_w = image_rgba.shape[:2]
@@ -222,6 +374,10 @@ class LayerDecomposer:
         dict_items = [item for item in selected_items if isinstance(item, dict)]
 
         if string_filters and not dict_items:
+            if any(f in ("logo_parts", "color_parts") for f in string_filters):
+                parts = split_graphic_into_sublayers(image_rgba, base_name="Logo")
+                if parts:
+                    return parts, False
             include_bg = "background" in string_filters
             fg_filters = [f for f in string_filters if f != "background"]
             if not fg_filters:
@@ -445,6 +601,7 @@ class LayerDecomposer:
                 {
                     "type": item["type"],
                     "label": item["label"],
+                    "semanticRole": item.get("semanticRole"),
                     "bbox": [x, y, w, h],
                     "z_index": idx,
                     "fill_method": "extract_exact",

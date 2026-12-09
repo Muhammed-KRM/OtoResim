@@ -1612,6 +1612,24 @@ export function App() {
     [dispatchCommand, showUndoToast],
   );
 
+  const activeDecomposeSourceLayer = useMemo(() => {
+    const layers = document.layers;
+    if (selectedLayerId) {
+      const sel = layers.find((l) => l.id === selectedLayerId && l.type === 'raster');
+      if (sel) return sel;
+    }
+    return [...layers].reverse().find((l) => l.visible && l.type === 'raster') ?? null;
+  }, [document.layers, selectedLayerId]);
+
+  const activeDecomposeInitialB64 = useMemo(() => {
+    if (!decomposeOpen || !activeDecomposeSourceLayer) return null;
+    try {
+      return extractLayerImageB64(activeDecomposeSourceLayer);
+    } catch {
+      return null;
+    }
+  }, [decomposeOpen, activeDecomposeSourceLayer]);
+
   // Katmanlara Ayır: item.bbox -> x/y/width/height ve rgbaB64 -> imageB64 + dataUri (Gap 14)
   const handleDecomposeImage = useCallback(
     async (req: LayerDecomposeRequest) => {
@@ -1625,24 +1643,60 @@ export function App() {
         });
         const items = res.layers as unknown as DecomposePreviewLayer[];
         setDecomposeLayers(items);
+        const isCanvasSplit = req.selectedItems.includes('logo_parts');
+        const sourceLayer = isCanvasSplit ? activeDecomposeSourceLayer : null;
+        const srcDataW =
+          sourceLayer && typeof sourceLayer.data?.width === 'number' && sourceLayer.data.width > 0
+            ? sourceLayer.data.width
+            : 0;
+        const srcDataH =
+          sourceLayer && typeof sourceLayer.data?.height === 'number' && sourceLayer.data.height > 0
+            ? sourceLayer.data.height
+            : 0;
+        const maxX2 = items.reduce((acc, it) => {
+          const b = Array.isArray(it.bbox) && it.bbox.length >= 4 ? it.bbox : [0, 0, 0, 0];
+          return Math.max(acc, Number(b[0]) + Number(b[2]));
+        }, 0);
+        const maxY2 = items.reduce((acc, it) => {
+          const b = Array.isArray(it.bbox) && it.bbox.length >= 4 ? it.bbox : [0, 0, 0, 0];
+          return Math.max(acc, Number(b[1]) + Number(b[3]));
+        }, 0);
+        const scaleX =
+          isCanvasSplit && sourceLayer && srcDataW > 0 && maxX2 > 0
+            ? (srcDataW * Math.abs(sourceLayer.transform.scaleX || 1)) / Math.max(srcDataW, maxX2)
+            : 1;
+        const scaleY =
+          isCanvasSplit && sourceLayer && srcDataH > 0 && maxY2 > 0
+            ? (srcDataH * Math.abs(sourceLayer.transform.scaleY || 1)) / Math.max(srcDataH, maxY2)
+            : 1;
+        const offsetX = isCanvasSplit && sourceLayer ? sourceLayer.transform.x : 0;
+        const offsetY = isCanvasSplit && sourceLayer ? sourceLayer.transform.y : 0;
+
         for (const item of items) {
           const rawRec = item as unknown as Record<string, unknown>;
           const bbox =
             Array.isArray(item.bbox) && item.bbox.length >= 4
               ? item.bbox.map((v) => Number(v))
               : undefined;
-          const bx = bbox && Number.isFinite(bbox[0]) ? Math.round(bbox[0]) : 0;
-          const by = bbox && Number.isFinite(bbox[1]) ? Math.round(bbox[1]) : 0;
+          const bx =
+            bbox && Number.isFinite(bbox[0]) ? Math.round(offsetX + bbox[0] * scaleX) : offsetX;
+          const by =
+            bbox && Number.isFinite(bbox[1]) ? Math.round(offsetY + bbox[1] * scaleY) : offsetY;
           const bw =
-            bbox && Number.isFinite(bbox[2]) && bbox[2] > 0 ? Math.max(8, Math.round(bbox[2])) : 256;
+            bbox && Number.isFinite(bbox[2]) && bbox[2] > 0
+              ? Math.max(8, Math.round(bbox[2] * scaleX))
+              : 256;
           const bh =
-            bbox && Number.isFinite(bbox[3]) && bbox[3] > 0 ? Math.max(8, Math.round(bbox[3])) : 256;
+            bbox && Number.isFinite(bbox[3]) && bbox[3] > 0
+              ? Math.max(8, Math.round(bbox[3] * scaleY))
+              : 256;
 
           const rawB64 = stripDataUriPrefix(
             String(item.rgbaB64 ?? item.rgba_b64 ?? rawRec.imageB64 ?? ''),
           );
           const dataUri = rawB64 ? toPngDataUri(rawB64) : undefined;
           const fillMethod = item.fillMethod ?? item.fill_method;
+          const semanticRole = item.semanticRole ?? (typeof rawRec.semanticRole === 'string' ? rawRec.semanticRole : undefined);
 
           dispatchCommand({
             actor: 'ai_agent',
@@ -1650,7 +1704,7 @@ export function App() {
             params: {
               type: item.type === 'text' ? 'text' : 'raster',
               name: item.label || 'Ayrıştırılmış Katman',
-              semanticRole: fillMethod ?? 'decomposed',
+              semanticRole: semanticRole ?? fillMethod ?? 'decomposed',
               x: bx,
               y: by,
               width: bw,
@@ -1673,6 +1727,20 @@ export function App() {
             },
           });
         }
+
+        if (isCanvasSplit && sourceLayer && items.length > 0) {
+          dispatchCommand({
+            actor: 'user',
+            commandId: 'layer.update',
+            params: {
+              layerId: sourceLayer.id,
+              visible: false,
+            },
+          });
+          showUndoToast(
+            `${items.length} parça/renk katmanına ayrıldı (orijinal katman yedekte gizlendi)`,
+          );
+        }
       } catch (err) {
         setDecomposeError(
           err instanceof Error ? err.message : 'Katman ayrıştırma başarısız oldu.',
@@ -1681,7 +1749,7 @@ export function App() {
         setDecomposeProcessing(false);
       }
     },
-    [dispatchCommand, projectId],
+    [activeDecomposeSourceLayer, dispatchCommand, projectId, showUndoToast],
   );
 
   // AI Relight: extractLayerImageB64 -> visionRelight -> relightedPngB64'ü imageB64 & dataUri'ye yaz (Gap 15)
@@ -1767,8 +1835,13 @@ export function App() {
     const link = window.document.createElement('a');
     link.href = url;
     link.download = filename;
+    link.style.display = 'none';
+    window.document.body?.appendChild(link);
     link.click();
-    URL.revokeObjectURL(url);
+    window.setTimeout(() => {
+      URL.revokeObjectURL(url);
+      link.remove();
+    }, 30_000);
   }, []);
 
   const handleExportPsd = useCallback(() => {
@@ -1804,13 +1877,21 @@ export function App() {
 
   const handleExportFormat = useCallback(
     async (format: ExportFormatId) => {
-      const state = useStudioStore.getState();
-      await exportFormatAndDownload(state.document, format, {
-        canvasEl: canvasRef.current,
-        downloadFn: triggerDownload,
-      });
+      try {
+        const state = useStudioStore.getState();
+        const activeDoc = stagedPreviewDocRef.current ?? state.document;
+        const summary = await exportFormatAndDownload(activeDoc, format, {
+          canvasEl: canvasRef.current,
+          downloadFn: triggerDownload,
+        });
+        showUndoToast(`İndirildi: ${summary.filename}`);
+      } catch (err) {
+        useAgentStore
+          .getState()
+          .setError(err instanceof Error ? err.message : 'Dosya dışa aktarılamadı.');
+      }
     },
-    [triggerDownload],
+    [showUndoToast, triggerDownload],
   );
 
   const handleExportYoutubeJpg = useCallback(async () => {
@@ -2923,6 +3004,9 @@ export function App() {
         onDecompose={handleDecomposeImage}
         isProcessing={decomposeProcessing}
         previewLayers={decomposeLayers}
+        initialImagePngB64={activeDecomposeInitialB64}
+        sourceLayerName={activeDecomposeSourceLayer?.name ?? null}
+        defaultLogoPartsMode={Boolean(activeDecomposeSourceLayer)}
         errorMessage={decomposeError}
       />
 

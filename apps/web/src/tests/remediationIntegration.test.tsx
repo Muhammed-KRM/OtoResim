@@ -933,4 +933,118 @@ describe('OtoResim Remediation R1–R6 End-to-End Integration Suite', () => {
       .document.layers.find((l) => l.name === 'Sıcak Zemin');
     expect(bgLayer?.data?.fillHex).toBe('#231710');
   });
+
+  it('triggers reliable PNG export download without synchronous URL revocation and decomposes active canvas logo non-destructively', async () => {
+    const origCreateObjectUrl = URL.createObjectURL;
+    const origRevokeObjectUrl = URL.revokeObjectURL;
+    const createUrlSpy = vi.fn(() => 'blob:mock-png-url');
+    const revokeUrlSpy = vi.fn();
+    URL.createObjectURL = createUrlSpy;
+    URL.revokeObjectURL = revokeUrlSpy;
+    const clickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, 'click')
+      .mockImplementation(() => {});
+
+    const sampleB64 =
+      'iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAEklEQVR42mP8z8BQzwAEjDAGACfUAwG5kR1+AAAAAElFTkSuQmCC';
+
+    useStudioStore.getState().dispatchCommand({
+      actor: 'ai_agent',
+      commandId: 'layer.create',
+      params: {
+        layerId: 'logo-subj-keep',
+        name: 'Masabaşı Özne',
+        type: 'raster',
+        semanticRole: 'subject',
+        x: 500,
+        y: 140,
+        width: 720,
+        height: 720,
+        data: {
+          width: 720,
+          height: 720,
+          imageB64: sampleB64,
+          dataUri: `data:image/png;base64,${sampleB64}`,
+          mimeType: 'image/png',
+        },
+      },
+    });
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation(async (url: string) => {
+        if (String(url).includes('/vision/decompose')) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              layers: [
+                {
+                  type: 'foreground_object',
+                  label: 'Logo · Üst Figür',
+                  semanticRole: 'subject_upper',
+                  bbox: [0, 0, 720, 360],
+                  rgbaB64: sampleB64,
+                },
+                {
+                  type: 'foreground_object',
+                  label: 'Logo · Alt Kaide',
+                  semanticRole: 'subject_lower',
+                  bbox: [0, 360, 720, 360],
+                  rgbaB64: sampleB64,
+                },
+              ],
+              backgroundPngB64: sampleB64,
+              correlationId: 'cid-decomp-logo',
+            }),
+          };
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            status: 'ok',
+            database: 'postgresql',
+            dbConnected: true,
+            proxyReachable: true,
+          }),
+        };
+      }),
+    );
+
+    render(<App />);
+
+    // 1. Dışa Aktar -> PNG indirme URL'sini senkron iptal etmeden tetiklemeli
+    fireEvent.click(screen.getByRole('button', { name: /Dışa Aktar/i }));
+    const menu = await screen.findByRole('menu', { name: 'Dışa Aktar Seçenekleri' });
+    fireEvent.click(within(menu).getByRole('menuitem', { name: /^PNG İndir/i }));
+
+    await waitFor(() => {
+      expect(createUrlSpy).toHaveBeenCalledTimes(1);
+      expect(clickSpy).toHaveBeenCalledTimes(1);
+    });
+    expect(revokeUrlSpy).not.toHaveBeenCalled();
+
+    // 2. Katmanlara Ayır modalı mevcut logoyu otomatik alıp orijinal katmanı silmeden yedekte gizlemeli
+    fireEvent.click(screen.getByRole('button', { name: /Katmanlara Ayır/i }));
+    const dialog = await screen.findByRole('dialog', {
+      name: /Akıllı Katman Ayırma/i,
+    });
+    fireEvent.click(within(dialog).getByRole('button', { name: /Katmanlara Ayır/i }));
+
+    await waitFor(() => {
+      const layersNow = useStudioStore.getState().document.layers;
+      const original = layersNow.find((l) => l.id === 'logo-subj-keep');
+      const upper = layersNow.find((l) => l.name === 'Logo · Üst Figür');
+      const lower = layersNow.find((l) => l.name === 'Logo · Alt Kaide');
+      expect(original).toBeDefined();
+      expect(original?.visible).toBe(false);
+      expect(upper).toBeDefined();
+      expect(lower).toBeDefined();
+    });
+
+    URL.createObjectURL = origCreateObjectUrl;
+    URL.revokeObjectURL = origRevokeObjectUrl;
+    clickSpy.mockRestore();
+  });
 });

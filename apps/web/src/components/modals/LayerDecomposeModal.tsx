@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState, type ChangeEvent, type ClipboardEvent } from 'react';
 import { CheckCircle2, ImagePlus, Layers, Loader2, Sparkles, Trash2, Upload, X } from 'lucide-react';
 
-export type DecomposeCandidateLabel = 'text' | 'foreground_object' | 'background';
+export type DecomposeCandidateLabel = 'text' | 'foreground_object' | 'background' | 'logo_parts';
 
 export interface DecomposePreviewLayer {
   id?: string;
   type: string;
   label: string;
+  semanticRole?: string;
   fillMethod?: string;
   fill_method?: string;
   rgbaB64?: string;
@@ -28,6 +29,8 @@ export interface LayerDecomposeModalProps {
   isProcessing?: boolean;
   previewLayers?: readonly DecomposePreviewLayer[];
   initialImagePngB64?: string | null;
+  sourceLayerName?: string | null;
+  defaultLogoPartsMode?: boolean;
   errorMessage?: string | null;
 }
 
@@ -38,6 +41,11 @@ interface CandidateOption {
 }
 
 export const DECOMPOSE_CANDIDATE_OPTIONS: readonly CandidateOption[] = [
+  {
+    id: 'logo_parts',
+    title: 'Logo Parça & Renk Katmanları (Önerilen)',
+    description: 'Mevcut logoyu piksellerini bozmadan Üst Figür, Alt Kaide ve Kahverengi/Koyu Detaylar olarak ayırır',
+  },
   {
     id: 'text',
     title: 'Metin (text)',
@@ -79,26 +87,44 @@ export function LayerDecomposeModal({
   isProcessing = false,
   previewLayers = [],
   initialImagePngB64 = null,
+  sourceLayerName = null,
+  defaultLogoPartsMode = false,
   errorMessage = null,
 }: LayerDecomposeModalProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [imagePngB64, setImagePngB64] = useState<string>(
     initialImagePngB64 ? stripDataUriPrefix(initialImagePngB64) : '',
   );
-  const [fileName, setFileName] = useState<string>('');
+  const [fileName, setFileName] = useState<string>(sourceLayerName || '');
   const [pasteInput, setPasteInput] = useState<string>('');
   const [localError, setLocalError] = useState<string | null>(null);
   const [selectedLabels, setSelectedLabels] = useState<Record<DecomposeCandidateLabel, boolean>>({
-    text: true,
-    foreground_object: true,
-    background: true,
+    logo_parts: defaultLogoPartsMode,
+    text: !defaultLogoPartsMode,
+    foreground_object: !defaultLogoPartsMode,
+    background: !defaultLogoPartsMode,
   });
 
   useEffect(() => {
     if (initialImagePngB64) {
       setImagePngB64(stripDataUriPrefix(initialImagePngB64));
     }
-  }, [initialImagePngB64]);
+    if (sourceLayerName) {
+      setFileName(sourceLayerName);
+    }
+  }, [initialImagePngB64, sourceLayerName]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    if (defaultLogoPartsMode && initialImagePngB64) {
+      setSelectedLabels({
+        logo_parts: true,
+        text: false,
+        foreground_object: false,
+        background: false,
+      });
+    }
+  }, [isOpen, defaultLogoPartsMode, initialImagePngB64]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -128,6 +154,12 @@ export function LayerDecomposeModal({
         if (cleaned.length > 0) {
           setImagePngB64(cleaned);
           setFileName(file.name || 'yapıştırılan-görsel.png');
+          setSelectedLabels({
+            logo_parts: false,
+            text: true,
+            foreground_object: true,
+            background: true,
+          });
         }
       }
     };
@@ -165,6 +197,12 @@ export function LayerDecomposeModal({
       if (cleaned.length > 0) {
         setImagePngB64(cleaned);
         setFileName('pano-görseli.png');
+        setSelectedLabels({
+          logo_parts: false,
+          text: true,
+          foreground_object: true,
+          background: true,
+        });
         setLocalError(null);
       }
     }
@@ -178,6 +216,12 @@ export function LayerDecomposeModal({
     }
     setImagePngB64(cleaned);
     setFileName('yapıştırılan-görsel.png');
+    setSelectedLabels({
+      logo_parts: false,
+      text: true,
+      foreground_object: true,
+      background: true,
+    });
     setPasteInput('');
     setLocalError(null);
   };

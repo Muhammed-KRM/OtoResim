@@ -672,6 +672,29 @@ export class SkiaRenderer {
     if (!this.ck) return null;
 
     if (this.canvasEl) {
+      if (
+        typeof this.ck.GetWebGLContext === 'function' &&
+        typeof this.ck.MakeOnScreenGLSurface === 'function'
+      ) {
+        try {
+          const glCtx = this.ck.GetWebGLContext(this.canvasEl, {
+            preserveDrawingBuffer: 1,
+            antialias: 1,
+          });
+          if (glCtx) {
+            const glSurface = this.ck.MakeOnScreenGLSurface(
+              glCtx,
+              Math.max(1, this.canvasEl.width || 1920),
+              Math.max(1, this.canvasEl.height || 1080),
+            );
+            if (glSurface) {
+              return { surface: glSurface, backend: 'canvaskit_webgl' };
+            }
+          }
+        } catch {
+          // MakeWebGLCanvasSurface fallback'ine gec
+        }
+      }
       if (typeof this.ck.MakeWebGLCanvasSurface === 'function') {
         try {
           const glSurface = this.ck.MakeWebGLCanvasSurface(this.canvasEl);

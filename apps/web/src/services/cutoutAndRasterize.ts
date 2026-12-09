@@ -1543,8 +1543,13 @@ export function defaultTriggerBlobDownload(blob: Blob, filename: string): void {
   const link = window.document.createElement('a');
   link.href = url;
   link.download = filename;
+  link.style.display = 'none';
+  window.document.body?.appendChild(link);
   link.click();
-  URL.revokeObjectURL(url);
+  window.setTimeout(() => {
+    URL.revokeObjectURL(url);
+    link.remove();
+  }, 30_000);
 }
 
 export function downloadOresimScene(

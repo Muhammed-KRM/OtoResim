@@ -701,7 +701,7 @@ async def test_exact_masabasi_minimal_chameleon_hex_tail_no_extras(
     assert "kuyruğuda altıgen" in p.lower()
     assert "M" in p
     assert "strictly no letters" not in p.lower()
-    assert "#231710" in p
+    assert "#e5e7eb" in p.lower()
     assert "#0f172a" not in p.lower()
     assert "food, soup, cooking recipes" in p.lower()
     assert "no outer border frame" in p.lower()
@@ -800,7 +800,7 @@ async def test_clarification_answer_without_draw_verb_triggers_hybrid_image_gen(
     assert "strictly no letters" not in p.lower()
     assert "board game table" not in p.lower()
     assert "dice, pawns, meeples" in p.lower()
-    assert "#231710" in p
+    assert "#e5e7eb" in p.lower()
 
     cmds = res["ghostPatch"]["commands"]
     assert cmds[0]["params"]["data"]["fillHex"] == "#231710"
@@ -808,3 +808,147 @@ async def test_clarification_answer_without_draw_verb_triggers_hybrid_image_gen(
     assert text_cmd["params"]["text"] == "MASABAŞI KULÜBÜ"
     assert text_cmd["params"]["colorHex"] == "#E8B204"
     assert text_cmd["params"]["align"] == "center"
+
+
+def test_split_graphic_into_sublayers_preserves_exact_pixels() -> None:
+    from api.vision.layer_decomposer import split_graphic_into_sublayers
+
+    rgba = np.zeros((120, 120, 4), dtype=np.uint8)
+    # Ust figur: parlak altin sarisi (#E8B204 -> RGB 232, 178, 4)
+    rgba[10:45, 25:95] = (232, 178, 4, 255)
+    # Alt kaide: kehribar/altin (#D19800 -> RGB 209, 152, 0)
+    rgba[60:110, 20:100] = (209, 152, 0, 255)
+    # Her iki bolgede koyu kahverengi detaylar (#3A2210 -> RGB 58, 34, 16)
+    rgba[15:25, 35:50] = (58, 34, 16, 255)
+    rgba[70:95, 45:75] = (58, 34, 16, 255)
+
+    parts = split_graphic_into_sublayers(rgba, base_name="Masabaşı")
+    assert len(parts) == 3
+
+    reconstructed = np.zeros_like(rgba)
+    for part in parts:
+        pmask = part["mask"]
+        reconstructed[pmask] = rgba[pmask]
+    assert np.array_equal(reconstructed, rgba)
+
+
+@pytest.mark.asyncio
+async def test_surgical_revision_passes_existing_subject_as_input_image_and_preserves_layers(
+    db_session_factory: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen_inputs: list[Any] = []
+    seen_prompts: list[str] = []
+
+    def make_multitone_logo_bytes() -> bytes:
+        img = np.full((128, 128, 4), (229, 231, 235, 255), dtype=np.uint8)
+        img[16:50, 30:98] = (232, 178, 4, 255)
+        img[68:112, 24:104] = (209, 152, 0, 255)
+        img[24:36, 40:60] = (74, 44, 17, 255)
+        ok, buf = cv2.imencode(".png", cv2.cvtColor(img, cv2.COLOR_RGBA2BGRA))
+        assert ok
+        return buf.tobytes()
+
+    logo_png = make_multitone_logo_bytes()
+    logo_b64 = base64.b64encode(logo_png).decode("ascii")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if ":generateContent" in url:
+            body = json.loads(request.content.decode("utf-8"))
+            req_parts = body["contents"][0]["parts"]
+            seen_inputs.append([p for p in req_parts if "inlineData" in p])
+            text_part = next(p["text"] for p in req_parts if "text" in p)
+            seen_prompts.append(str(text_part))
+            return httpx.Response(
+                200,
+                json={
+                    "candidates": [
+                        {
+                            "content": {
+                                "parts": [
+                                    {"inlineData": {"mimeType": "image/png", "data": logo_b64}}
+                                ]
+                            }
+                        }
+                    ]
+                },
+            )
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "message": {
+                            "role": "assistant",
+                            "content": '{"intent": "edit", "complexity": "routine"}',
+                        }
+                    }
+                ]
+            },
+        )
+
+    log_repo = LogRepository(session_factory=db_session_factory)
+    monkeypatch.setattr("api.core.observability.LogRepository", lambda: log_repo)
+    proxy = AntigravityProxyClient(transport=httpx.MockTransport(handler), log_repo=log_repo)
+    orchestrator = DesignDirectorOrchestrator(proxy_client=proxy, log_repo=log_repo)
+
+    res = await orchestrator.run_turn(
+        project_id="proj-surgical-rev",
+        message=(
+            "hiç bir şeyi değişmeden kahverengi detaylar logoya uygulansın "
+            "arkaplandan ayrı olsun"
+        ),
+        history=[{"role": "user", "content": "Masabaşı Kulübü bukalemun logosu çiz"}],
+        scene_json={
+            "mode": "logo",
+            "width": 1920,
+            "height": 1080,
+            "layers": [
+                {
+                    "id": "bg-1",
+                    "name": "Zemin Arka Plan",
+                    "type": "shape",
+                    "semanticRole": "background",
+                    "visible": True,
+                    "data": {"width": 1920, "height": 1080, "fillHex": "#231710"},
+                },
+                {
+                    "id": "subj-old",
+                    "name": "Masabaşı Özne",
+                    "type": "raster",
+                    "semanticRole": "subject",
+                    "visible": True,
+                    "transform": {"x": 580, "y": 160},
+                    "data": {"width": 760, "height": 760, "imageB64": logo_b64},
+                },
+                {
+                    "id": "txt-1",
+                    "name": "MASABAŞI KULÜBÜ",
+                    "type": "text",
+                    "visible": True,
+                    "data": {"text": "MASABAŞI KULÜBÜ"},
+                },
+            ],
+        },
+    )
+
+    assert len(seen_inputs) == 1
+    assert len(seen_inputs[0]) == 1
+    assert "STRICT SURGICAL EDIT OF THE PROVIDED REFERENCE LOGO IMAGE" in seen_prompts[0]
+    assert "#E5E7EB" in seen_prompts[0]
+
+    cmds = res["ghostPatch"]["commands"]
+    bg_upd = next(
+        c for c in cmds if c["commandId"] == "layer.update" and c["params"]["layerId"] == "bg-1"
+    )
+    assert bg_upd["params"]["data"]["fillHex"] == "#121318"
+    hide_old = next(
+        c
+        for c in cmds
+        if c["commandId"] == "layer.update" and c["params"]["layerId"] == "subj-old"
+    )
+    assert hide_old["params"]["visible"] is False
+    assert not any(c["commandId"] == "text.create" for c in cmds)
+    created_parts = [c for c in cmds if c["commandId"] == "layer.create"]
+    assert len(created_parts) >= 2

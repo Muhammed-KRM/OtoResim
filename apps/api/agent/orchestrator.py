@@ -22,8 +22,8 @@ from api.core.observability import get_correlation_id, trace_call
 from api.core.security import redact_secrets
 from api.db.log_repository import LogRepository
 from api.providers.antigravity_proxy import AntigravityProxyClient
-from api.routers.vision_router import cutout_solid_backdrop_and_refine
-from api.vision.layer_decomposer import encode_rgba_to_png_b64
+from api.routers.vision_router import cutout_solid_backdrop_and_refine, decode_image_bytes_to_rgba
+from api.vision.layer_decomposer import encode_rgba_to_png_b64, split_graphic_into_sublayers
 
 WsSendFn = Callable[[dict[str, Any]], Awaitable[Any]]
 
@@ -458,8 +458,124 @@ def _extract_brand_title_from_text(text: str, scene_brand_name: str = "") -> str
     return ""
 
 
+def _find_existing_subject_layer(safe_scene: dict[str, Any]) -> dict[str, Any] | None:
+    layers = safe_scene.get("layers")
+    if not isinstance(layers, list):
+        return None
+    for lyr in reversed(layers):
+        if not isinstance(lyr, dict):
+            continue
+        if not lyr.get("visible", True):
+            continue
+        if lyr.get("type") != "raster":
+            continue
+        role = str(lyr.get("semanticRole") or "").lower()
+        if role in ("background", "backdrop"):
+            continue
+        data = lyr.get("data") if isinstance(lyr.get("data"), dict) else {}
+        if data.get("imageB64") or data.get("dataUri") or data.get("rgbaB64"):
+            return lyr
+    return None
+
+
+def _find_existing_layer_by_role(
+    safe_scene: dict[str, Any],
+    *,
+    role: str,
+    layer_type: str | None = None,
+) -> dict[str, Any] | None:
+    layers = safe_scene.get("layers")
+    if not isinstance(layers, list):
+        return None
+    for lyr in layers:
+        if not isinstance(lyr, dict):
+            continue
+        if str(lyr.get("semanticRole") or "").lower() == role:
+            return lyr
+        if layer_type and lyr.get("type") == layer_type:
+            return lyr
+    return None
+
+
+def _decode_layer_rgba_and_ref_png(
+    layer: dict[str, Any],
+    backdrop_rgb: tuple[int, int, int] = (229, 231, 235),
+) -> tuple[np.ndarray, bytes] | None:
+    data = layer.get("data") if isinstance(layer.get("data"), dict) else {}
+    raw_val = str(data.get("imageB64") or data.get("rgbaB64") or data.get("dataUri") or "").strip()
+    if not raw_val:
+        return None
+    if raw_val.startswith("data:") and "," in raw_val:
+        raw_val = raw_val.split(",", 1)[1].strip()
+    try:
+        raw_bytes = base64.b64decode(raw_val)
+    except Exception:
+        return None
+    rgba = decode_image_bytes_to_rgba(raw_bytes)
+    if rgba is None:
+        return None
+
+    alpha_f = (rgba[:, :, 3:4].astype(np.float32)) / 255.0
+    bg_arr = np.array(backdrop_rgb, dtype=np.float32).reshape((1, 1, 3))
+    comp_rgb = np.clip(
+        rgba[:, :, :3].astype(np.float32) * alpha_f + bg_arr * (1.0 - alpha_f),
+        0,
+        255,
+    ).astype(np.uint8)
+    ok, png_buf = cv2.imencode(".png", cv2.cvtColor(comp_rgb, cv2.COLOR_RGB2BGR))
+    if not ok:
+        return None
+    return rgba, png_buf.tobytes()
+
+
+def _is_decompose_only_request(message: str) -> bool:
+    lowered = message.strip().lower()
+    wants_decompose = any(
+        k in lowered
+        for k in (
+            "katmanlara ayır",
+            "katmanlara ayir",
+            "parçalara ayır",
+            "parcalara ayir",
+            "parçalı",
+            "parcali",
+            "ayrı katman",
+            "ayri katman",
+        )
+    )
+    if not wants_decompose:
+        return False
+    wants_new_look = any(
+        k in lowered
+        for k in ("kahverengi", "rengi", "dönük", "bak", "açı", "aci", "ekle", "değiş", "degis")
+    )
+    return not wants_new_look
+
+
+def _wants_brown_in_logo_separate_from_bg(text: str) -> bool:
+    lowered = text.lower()
+    if not any(k in lowered for k in ("kahverengi", "kahve rengi")):
+        return False
+    return any(
+        k in lowered
+        for k in (
+            "logoda",
+            "logoya",
+            "sadece arkaplan",
+            "arka plandan ayrı",
+            "arkaplandan ayrı",
+            "arkaplandan ayri",
+            "karışımı",
+            "karisimi",
+            "kahverengi detay",
+        )
+    )
+
+
 def _resolve_bg_hex_from_text(text: str) -> str:
     lowered = text.lower()
+    if _wants_brown_in_logo_separate_from_bg(lowered):
+        return "#121318"
     if any(k in lowered for k in ("açık", "acik", "krem", "beyaz zemin")):
         return "#F8FAFC"
     if any(
@@ -1200,6 +1316,111 @@ class DesignDirectorOrchestrator:
 
         user_history_text = _collect_substantive_user_context(history, message)
         full_context_text = user_history_text
+        existing_subj = _find_existing_subject_layer(safe_scene)
+
+        # Kullanici mevcut gorseli bozmadan sadece katmanlara ayirmak isterse 0-fark bolme uygula
+        if existing_subj is not None and _is_decompose_only_request(message):
+            decoded_pair = _decode_layer_rgba_and_ref_png(existing_subj)
+            if decoded_pair is not None:
+                subj_rgba, _ = decoded_pair
+                sub_parts = split_graphic_into_sublayers(
+                    subj_rgba,
+                    base_name=str(existing_subj.get("name") or "Logo").replace(" Özne", ""),
+                )
+                if sub_parts:
+                    src_h, src_w = subj_rgba.shape[:2]
+                    tf = (
+                        existing_subj.get("transform")
+                        if isinstance(existing_subj.get("transform"), dict)
+                        else {}
+                    )
+                    base_x = float(tf.get("x") or 0)
+                    base_y = float(tf.get("y") or 0)
+                    ed_data = (
+                        existing_subj.get("data")
+                        if isinstance(existing_subj.get("data"), dict)
+                        else {}
+                    )
+                    raw_tw = float(ed_data.get("width") or src_w)
+                    raw_th = float(ed_data.get("height") or src_h)
+                    target_w = raw_tw * abs(float(tf.get("scaleX") or 1))
+                    target_h = raw_th * abs(float(tf.get("scaleY") or 1))
+                    sx = target_w / max(1.0, float(src_w))
+                    sy = target_h / max(1.0, float(src_h))
+
+                    decomp_cmds: list[dict[str, Any]] = []
+                    for part in sub_parts:
+                        bx, by, bw, bh = part["bbox"]
+                        pmask = part["mask"]
+                        crop_mask = pmask[by : by + bh, bx : bx + bw]
+                        crop_rgba = np.zeros((bh, bw, 4), dtype=np.uint8)
+                        crop_rgba[crop_mask] = subj_rgba[by : by + bh, bx : bx + bw][crop_mask]
+                        crop_b64 = encode_rgba_to_png_b64(crop_rgba)
+                        out_w = max(8, int(round(bw * sx)))
+                        out_h = max(8, int(round(bh * sy)))
+                        out_x = int(round(base_x + bx * sx))
+                        out_y = int(round(base_y + by * sy))
+                        decomp_cmds.append(
+                            {
+                                "commandId": "layer.create",
+                                "params": {
+                                    "name": str(part["label"]),
+                                    "type": "raster",
+                                    "semanticRole": str(part.get("semanticRole") or "subject_part"),
+                                    "x": out_x,
+                                    "y": out_y,
+                                    "width": out_w,
+                                    "height": out_h,
+                                    "data": {
+                                        "width": out_w,
+                                        "height": out_h,
+                                        "imageB64": crop_b64,
+                                        "rgbaB64": crop_b64,
+                                        "mimeType": "image/png",
+                                        "dataUri": f"data:image/png;base64,{crop_b64}",
+                                    },
+                                },
+                            }
+                        )
+                    if existing_subj.get("id"):
+                        decomp_cmds.append(
+                            {
+                                "commandId": "layer.update",
+                                "params": {"layerId": str(existing_subj["id"]), "visible": False},
+                            }
+                        )
+                    decomp_patch = build_ghost_patch(
+                        decomp_cmds,
+                        summary="Mevcut Logoyu Parça & Renk Katmanlarına Ayır",
+                        rationale=(
+                            f"Orijinal logo pikselleri korunarak {len(sub_parts)} düzenlenebilir "
+                            "alt katmana ayrıldı (orijinal katman yedekte gizlendi)."
+                        ),
+                        canvas_width=int(safe_scene.get("width") or 1920),
+                        canvas_height=int(safe_scene.get("height") or 1080),
+                    )
+                    executed_verification = False
+                    if ws_send is not None:
+                        await ws_send(
+                            {"type": "ghost_patch", "patch": decomp_patch, "correlationId": cid}
+                        )
+                        executed_verification = await self._run_visual_verification(
+                            cid=cid,
+                            ghost_patch=decomp_patch,
+                            fast_model=gears["fast"],
+                            ws_send=ws_send,
+                        )
+                    return {
+                        "reply": (
+                            f"Mevcut logonuz pikselleri hiç bozulmadan {len(sub_parts)} ayrı "
+                            "seçilebilir katmana ayrıldı; orijinal katman yedek olarak gizlendi."
+                        ),
+                        "ghostPatch": decomp_patch,
+                        "clarificationOptions": [],
+                        "executedVerification": executed_verification,
+                        "modelUsed": gears["fast"],
+                        "correlationId": cid,
+                    }
 
         if should_gen_image:
             canvas_w = int(safe_scene.get("width") or 1920)
@@ -1213,6 +1434,8 @@ class DesignDirectorOrchestrator:
             )
             accent_hex = spec["accentHex"]
             bg_hex = spec["bgHex"]
+            if _wants_brown_in_logo_separate_from_bg(full_context_text):
+                bg_hex = "#121318"
             brand_title = spec["brandTitle"] if spec.get("includeBrandText", True) else ""
             rare_font = spec["fontFamily"]
             subject_brief = str(spec["imagePromptEn"] or full_context_text)[:2200]
@@ -1245,15 +1468,51 @@ class DesignDirectorOrchestrator:
             )
             neg_clause = f" Strictly AVOID: {neg_prompt}." if neg_prompt else ""
 
-            img_prompt = (
-                f"{frame_rule}, {letter_rule} "
-                f"Centered on flat solid {bg_hex} backdrop with zero text labels. "
-                f"Primary color {accent_hex}.{neg_clause} "
-                f"Design specification: {subject_brief}. "
-                f"{style_rule} No watermark."
+            # Kahverengi/koyu logo detaylarinin kesimde silinmemesi icin gecici kesim zemini #E5E7EB
+            cutout_backdrop = "#18181B" if bg_hex == "#F8FAFC" else "#E5E7EB"
+            if _wants_brown_in_logo_separate_from_bg(full_context_text) or any(
+                k in full_context_text.lower() for k in ("kahverengi", "kahve rengi")
+            ):
+                cutout_backdrop = "#E5E7EB"
+
+            wants_reset = any(
+                k in message.lower() for k in ("sıfırdan", "sifirdan", "bambaşka", "tamamen yeni")
             )
+            is_surgical_revision = existing_subj is not None and not wants_reset
+            ref_images: list[tuple[bytes, str]] | None = None
+            if is_surgical_revision and existing_subj is not None:
+                decoded_ref = _decode_layer_rgba_and_ref_png(existing_subj)
+                if decoded_ref is not None:
+                    _, ref_png = decoded_ref
+                    ref_images = [(ref_png, "image/png")]
+                else:
+                    is_surgical_revision = False
+
+            if is_surgical_revision and ref_images:
+                img_prompt = (
+                    "STRICT SURGICAL EDIT OF THE PROVIDED REFERENCE LOGO IMAGE: "
+                    "Keep the exact same composition, pose, silhouette, geometric facets, "
+                    "proportions, and emblem layout nearly IDENTICAL to the reference image. "
+                    "Do NOT redesign from scratch or alter anything that was not requested. "
+                    f"Keep solid {cutout_backdrop} background untouched for crisp cutout. "
+                    f"ONLY apply this requested modification (plus brown/gold balance on the logo "
+                    f"itself, NOT as the background): {message[:900]}. "
+                    f"{letter_rule} No watermark."
+                )
+            else:
+                img_prompt = (
+                    f"{frame_rule}, {letter_rule} "
+                    f"Centered on flat solid {cutout_backdrop} light backdrop (NOT dark brown) "
+                    "with zero text labels. "
+                    f"Primary accent color {accent_hex}.{neg_clause} "
+                    f"Design specification: {subject_brief}. "
+                    f"{style_rule} No watermark."
+                )
             try:
-                img_res = await self._proxy_client.generate_image(img_prompt)
+                img_res = await self._proxy_client.generate_image(
+                    img_prompt,
+                    input_images=ref_images,
+                )
                 img_b64 = base64.b64encode(img_res.image_bytes).decode("ascii")
                 data_uri = f"data:{img_res.mime_type};base64,{img_b64}"
                 size = max(240, min(canvas_w, canvas_h) - 240)
@@ -1264,27 +1523,49 @@ class DesignDirectorOrchestrator:
                     img_res.image_bytes, crop_to_alpha=True
                 )
 
-                img_commands: list[dict[str, Any]] = [
-                    {
-                        "commandId": "layer.create",
-                        "params": {
-                            "name": "Zemin Arka Plan",
-                            "type": "shape",
-                            "semanticRole": "background",
-                            "x": 0,
-                            "y": 0,
-                            "width": canvas_w,
-                            "height": canvas_h,
-                            "data": {
-                                "shapeKind": "rect",
-                                "shape": "rect",
+                existing_bg = _find_existing_layer_by_role(safe_scene, role="background")
+                existing_text = _find_existing_layer_by_role(
+                    safe_scene, role="text", layer_type="text"
+                )
+                img_commands: list[dict[str, Any]] = []
+                if is_surgical_revision and existing_bg and existing_bg.get("id"):
+                    img_commands.append(
+                        {
+                            "commandId": "layer.update",
+                            "params": {
+                                "layerId": str(existing_bg["id"]),
+                                "data": {
+                                    "shapeKind": "rect",
+                                    "shape": "rect",
+                                    "width": canvas_w,
+                                    "height": canvas_h,
+                                    "fillHex": bg_hex,
+                                },
+                            },
+                        }
+                    )
+                else:
+                    img_commands.append(
+                        {
+                            "commandId": "layer.create",
+                            "params": {
+                                "name": "Zemin Arka Plan",
+                                "type": "shape",
+                                "semanticRole": "background",
+                                "x": 0,
+                                "y": 0,
                                 "width": canvas_w,
                                 "height": canvas_h,
-                                "fillHex": bg_hex,
+                                "data": {
+                                    "shapeKind": "rect",
+                                    "shape": "rect",
+                                    "width": canvas_w,
+                                    "height": canvas_h,
+                                    "fillHex": bg_hex,
+                                },
                             },
-                        },
-                    },
-                ]
+                        }
+                    )
 
                 if subject_rgba is not None:
                     if spec.get("wantOuterFrame"):
@@ -1324,31 +1605,82 @@ class DesignDirectorOrchestrator:
                     sub_h = max(16, int(round(src_h * scale)))
                     sub_x = max(0, (canvas_w - sub_w) // 2)
                     sub_y = max(0, img_y + (size - sub_h) // 2)
-                    clean_b64 = encode_rgba_to_png_b64(subject_rgba)
 
-                    img_commands.append(
-                        {
-                            "commandId": "layer.create",
-                            "params": {
-                                "name": f"{brand_title or 'AI'} Özne",
-                                "type": "raster",
-                                "semanticRole": "subject",
-                                "x": sub_x,
-                                "y": sub_y,
-                                "width": sub_w,
-                                "height": sub_h,
-                                "data": {
+                    sub_parts = split_graphic_into_sublayers(
+                        subject_rgba,
+                        base_name=brand_title or "Logo",
+                    )
+                    if len(sub_parts) > 1:
+                        for part in sub_parts:
+                            bx, by, bw, bh = part["bbox"]
+                            pmask = part["mask"]
+                            crop_mask = pmask[by : by + bh, bx : bx + bw]
+                            crop_rgba = np.zeros((bh, bw, 4), dtype=np.uint8)
+                            crop_rgba[crop_mask] = subject_rgba[by : by + bh, bx : bx + bw][
+                                crop_mask
+                            ]
+                            crop_b64 = encode_rgba_to_png_b64(crop_rgba)
+                            out_w = max(8, int(round(bw * scale)))
+                            out_h = max(8, int(round(bh * scale)))
+                            out_x = int(round(sub_x + bx * scale))
+                            out_y = int(round(sub_y + by * scale))
+                            img_commands.append(
+                                {
+                                    "commandId": "layer.create",
+                                    "params": {
+                                        "name": str(part["label"]),
+                                        "type": "raster",
+                                        "semanticRole": str(part.get("semanticRole") or "subject"),
+                                        "x": out_x,
+                                        "y": out_y,
+                                        "width": out_w,
+                                        "height": out_h,
+                                        "data": {
+                                            "width": out_w,
+                                            "height": out_h,
+                                            "imageB64": crop_b64,
+                                            "mimeType": "image/png",
+                                            "dataUri": f"data:image/png;base64,{crop_b64}",
+                                        },
+                                    },
+                                }
+                            )
+                    else:
+                        clean_b64 = encode_rgba_to_png_b64(subject_rgba)
+                        img_commands.append(
+                            {
+                                "commandId": "layer.create",
+                                "params": {
+                                    "name": f"{brand_title or 'AI'} Özne",
+                                    "type": "raster",
+                                    "semanticRole": "subject",
+                                    "x": sub_x,
+                                    "y": sub_y,
                                     "width": sub_w,
                                     "height": sub_h,
-                                    "imageB64": clean_b64,
-                                    "mimeType": "image/png",
-                                    "dataUri": f"data:image/png;base64,{clean_b64}",
+                                    "data": {
+                                        "width": sub_w,
+                                        "height": sub_h,
+                                        "imageB64": clean_b64,
+                                        "mimeType": "image/png",
+                                        "dataUri": f"data:image/png;base64,{clean_b64}",
+                                    },
                                 },
-                            },
-                        }
-                    )
+                            }
+                        )
 
-                    if brand_title:
+                    if is_surgical_revision and existing_subj and existing_subj.get("id"):
+                        img_commands.append(
+                            {
+                                "commandId": "layer.update",
+                                "params": {
+                                    "layerId": str(existing_subj["id"]),
+                                    "visible": False,
+                                },
+                            }
+                        )
+
+                    if brand_title and not (is_surgical_revision and existing_text is not None):
                         display_title = _turkish_upper(brand_title)
                         text_layer_id = f"text-brand-{cid[:8]}"
                         bounds_w = min(canvas_w - 120, max(560, len(display_title) * 46))

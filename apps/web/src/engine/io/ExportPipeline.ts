@@ -95,10 +95,30 @@ async function canvasToBytes(
   quality?: number,
 ): Promise<Uint8Array | null> {
   if (typeof canvas.toBlob !== 'function') return null;
+  if (typeof navigator !== 'undefined' && /jsdom/i.test(navigator.userAgent)) {
+    return null;
+  }
 
   try {
     const blob = await new Promise<Blob | null>((resolve) => {
-      canvas.toBlob((result) => resolve(result), mimeType, quality);
+      let settled = false;
+      const timer = globalThis.setTimeout(() => {
+        if (!settled) {
+          settled = true;
+          resolve(null);
+        }
+      }, 5000);
+      canvas.toBlob(
+        (result) => {
+          if (!settled) {
+            settled = true;
+            globalThis.clearTimeout(timer);
+            resolve(result);
+          }
+        },
+        mimeType,
+        quality,
+      );
     });
     if (!blob || blob.size === 0) return null;
     const buffer = await blob.arrayBuffer();
@@ -569,9 +589,237 @@ function encodeMinimalRgbaPng(
   return out;
 }
 
+function isJsdomRuntime(): boolean {
+  return typeof navigator !== 'undefined' && /jsdom/i.test(navigator.userAgent);
+}
+
+function loadExportImage(src: string): Promise<HTMLImageElement | null> {
+  if (typeof Image === 'undefined' || !src) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = () => resolve(null);
+    img.src = src;
+  });
+}
+
+function resolveExportRasterSrc(data: Record<string, unknown>): string {
+  const uri = typeof data.dataUri === 'string' && data.dataUri.trim() ? data.dataUri.trim() : '';
+  if (uri) return uri;
+  const b64 =
+    (typeof data.imageB64 === 'string' && data.imageB64.trim()) ||
+    (typeof data.rgbaB64 === 'string' && data.rgbaB64.trim()) ||
+    (typeof data.pngB64 === 'string' && data.pngB64.trim()) ||
+    '';
+  if (!b64) return '';
+  if (b64.startsWith('data:')) return b64;
+  const mime = typeof data.mimeType === 'string' && data.mimeType ? data.mimeType : 'image/png';
+  return `data:${mime};base64,${b64}`;
+}
+
+function extractExportSvgPathDList(data: Record<string, unknown>): Array<{
+  d: string;
+  fill?: string;
+  stroke?: string;
+  strokeWidth?: number;
+}> {
+  const out: Array<{ d: string; fill?: string; stroke?: string; strokeWidth?: number }> = [];
+  const direct =
+    (typeof data.svgPath === 'string' && data.svgPath.trim()) ||
+    (typeof data.path === 'string' && data.path.trim()) ||
+    (typeof data.d === 'string' && data.d.trim()) ||
+    '';
+  if (direct) {
+    out.push({
+      d: direct,
+      fill: typeof data.fillHex === 'string' ? data.fillHex : undefined,
+      stroke: typeof data.strokeHex === 'string' ? data.strokeHex : undefined,
+      strokeWidth: typeof data.strokeWidth === 'number' ? data.strokeWidth : undefined,
+    });
+  }
+  if (typeof data.svgMarkup === 'string' && data.svgMarkup.includes('<path')) {
+    const re = /<path\b([^>]*)\/?>/gi;
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(data.svgMarkup)) !== null) {
+      const attrs = m[1];
+      const dMatch = attrs.match(/\bd\s*=\s*["']([^"']+)["']/i);
+      if (!dMatch?.[1]) continue;
+      const fillM = attrs.match(/\bfill\s*=\s*["']([^"']+)["']/i);
+      const strokeM = attrs.match(/\bstroke\s*=\s*["']([^"']+)["']/i);
+      const swM = attrs.match(/\bstroke-width\s*=\s*["']([^"']+)["']/i);
+      const sw = swM ? Number(swM[1]) : undefined;
+      out.push({
+        d: dMatch[1],
+        fill: fillM?.[1],
+        stroke: strokeM?.[1],
+        strokeWidth: sw !== undefined && Number.isFinite(sw) ? sw : undefined,
+      });
+    }
+  }
+  return out;
+}
+
+async function renderSceneToOffscreenCanvas(
+  doc: SceneDocument,
+  options: { scale?: number; onlyLayerId?: string; transparentBg?: boolean } = {},
+): Promise<HTMLCanvasElement | null> {
+  if (typeof document === 'undefined' || isJsdomRuntime()) {
+    return null;
+  }
+  const scale = typeof options.scale === 'number' && options.scale > 0 ? options.scale : 1;
+  const targetW = Math.max(1, Math.round(doc.width * scale));
+  const targetH = Math.max(1, Math.round(doc.height * scale));
+  const canvas = document.createElement('canvas');
+  canvas.width = targetW;
+  canvas.height = targetH;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  ctx.save();
+  ctx.scale(scale, scale);
+
+  if (!options.transparentBg) {
+    ctx.fillStyle = sanitizeSvgColor(doc.backgroundHex, '#111318');
+    ctx.fillRect(0, 0, doc.width, doc.height);
+  } else {
+    ctx.clearRect(0, 0, doc.width, doc.height);
+  }
+
+  for (const layer of doc.layers) {
+    if (options.onlyLayerId && layer.id !== options.onlyLayerId) continue;
+    if (!options.onlyLayerId && (!layer.visible || layer.opacity <= 0)) continue;
+
+    const data = layer.data ?? {};
+    ctx.save();
+    ctx.globalAlpha = clamp01(layer.opacity);
+    ctx.translate(layer.transform.x, layer.transform.y);
+    if (layer.transform.rotationDeg !== 0) {
+      ctx.rotate((layer.transform.rotationDeg * Math.PI) / 180);
+    }
+    ctx.scale(layer.transform.scaleX, layer.transform.scaleY);
+
+    if (layer.type === 'shape') {
+      const shape =
+        (typeof data.shape === 'string' && data.shape) ||
+        (typeof data.shapeKind === 'string' && data.shapeKind) ||
+        'rect';
+      const w = typeof data.width === 'number' && data.width > 0 ? data.width : 120;
+      const h = typeof data.height === 'number' && data.height > 0 ? data.height : 120;
+      const fill = sanitizeSvgColor(data.fillHex ?? data.colorHex, 'none');
+      const stroke = sanitizeSvgColor(layer.styles?.stroke?.color ?? data.strokeHex, 'none');
+      const sw = layer.styles?.stroke?.width ?? (typeof data.strokeWidth === 'number' ? data.strokeWidth : 0);
+
+      ctx.beginPath();
+      if (shape === 'circle') {
+        const r = typeof data.radius === 'number' && data.radius > 0 ? data.radius : Math.min(w, h) / 2;
+        ctx.arc(w / 2, h / 2, r, 0, Math.PI * 2);
+      } else if (shape === 'ellipse') {
+        ctx.ellipse(w / 2, h / 2, w / 2, h / 2, 0, 0, Math.PI * 2);
+      } else if (shape === 'hexagon' || shape === 'polygon' || shape === 'triangle') {
+        const sides = shape === 'triangle' ? 3 : 6;
+        for (let i = 0; i < sides; i += 1) {
+          const ang = -Math.PI / 2 + (i * 2 * Math.PI) / sides;
+          const px = w / 2 + (w / 2) * Math.cos(ang);
+          const py = h / 2 + (h / 2) * Math.sin(ang);
+          if (i === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        }
+        ctx.closePath();
+      } else {
+        ctx.rect(0, 0, w, h);
+      }
+      if (fill !== 'none') {
+        ctx.fillStyle = fill;
+        ctx.fill();
+      }
+      if (stroke !== 'none' && sw > 0) {
+        ctx.strokeStyle = stroke;
+        ctx.lineWidth = sw;
+        ctx.stroke();
+      }
+    } else if (layer.type === 'raster') {
+      const w = typeof data.width === 'number' && data.width > 0 ? data.width : 256;
+      const h = typeof data.height === 'number' && data.height > 0 ? data.height : 256;
+      const src = resolveExportRasterSrc(data);
+      const img = src ? await loadExportImage(src) : null;
+      if (img) {
+        ctx.drawImage(img, 0, 0, w, h);
+      }
+    } else if (layer.type === 'vector') {
+      const specs = extractExportSvgPathDList(data);
+      if (specs.length > 0 && typeof Path2D === 'function') {
+        for (const sp of specs) {
+          const path = new Path2D(sp.d);
+          const fill = sanitizeSvgColor(sp.fill ?? data.fillHex, 'none');
+          const stroke = sanitizeSvgColor(sp.stroke ?? layer.styles?.stroke?.color ?? data.strokeHex, 'none');
+          const sw = sp.strokeWidth ?? layer.styles?.stroke?.width ?? (typeof data.strokeWidth === 'number' ? data.strokeWidth : 2);
+          if (fill !== 'none') {
+            ctx.fillStyle = fill;
+            ctx.fill(path);
+          }
+          if (stroke !== 'none' && sw > 0) {
+            ctx.strokeStyle = stroke;
+            ctx.lineWidth = sw;
+            ctx.stroke(path);
+          }
+        }
+      } else {
+        const pts = (Array.isArray(data.bezierPoints)
+          ? data.bezierPoints
+          : Array.isArray(data.vectorPath)
+            ? data.vectorPath
+            : Array.isArray(data.points)
+              ? data.points
+              : []) as BezierPoint[];
+        if (pts.length > 0) {
+          const d = bezierPointsToSvgPathD(pts, Boolean(data.closed ?? true));
+          if (d && typeof Path2D === 'function') {
+            const path = new Path2D(d);
+            const fill = sanitizeSvgColor(data.fillHex, 'none');
+            const stroke = sanitizeSvgColor(layer.styles?.stroke?.color ?? data.strokeHex, '#FFFFFF');
+            const sw = layer.styles?.stroke?.width ?? (typeof data.strokeWidth === 'number' ? data.strokeWidth : 2);
+            if (fill !== 'none') {
+              ctx.fillStyle = fill;
+              ctx.fill(path);
+            }
+            if (stroke !== 'none' && sw > 0) {
+              ctx.strokeStyle = stroke;
+              ctx.lineWidth = sw;
+              ctx.stroke(path);
+            }
+          }
+        }
+      }
+    } else if (layer.type === 'text') {
+      const text = typeof data.text === 'string' ? data.text : layer.name;
+      const fontSize = typeof data.fontSize === 'number' && data.fontSize > 0 ? data.fontSize : 48;
+      const boundsWidth = typeof data.boundsWidth === 'number' && data.boundsWidth > 0 ? data.boundsWidth : Math.max(400, text.length * fontSize * 0.72);
+      const fontFamily = typeof data.fontFamily === 'string' && data.fontFamily.trim() ? data.fontFamily.trim() : 'Cinzel Decorative';
+      const fontWeight = typeof data.fontWeight === 'string' || typeof data.fontWeight === 'number' ? String(data.fontWeight) : '700';
+      const align = data.align === 'center' || data.align === 'right' ? data.align : 'left';
+      ctx.font = `${fontWeight} ${fontSize}px "${fontFamily}", Georgia, serif`;
+      ctx.fillStyle = sanitizeSvgColor(data.colorHex ?? data.color, '#FFFFFF');
+      ctx.textBaseline = 'alphabetic';
+      const measuredW = ctx.measureText(text).width;
+      const drawX =
+        align === 'center'
+          ? (boundsWidth - measuredW) / 2
+          : align === 'right'
+            ? boundsWidth - measuredW
+            : 0;
+      ctx.fillText(text, drawX, 0);
+    }
+
+    ctx.restore();
+  }
+
+  ctx.restore();
+  return canvas;
+}
+
 /**
- * Exports the full `SceneDocument` as PNG bytes. Uses Canvas2D `toBlob` when available,
- * or falls back to a valid RFC-compliant RGBA PNG byte stream in headless environments.
+ * Exports the full `SceneDocument` as PNG bytes. Uses full-resolution offscreen rendering
+ * in browser environments and falls back to valid RGBA PNG bytes in headless/jsdom environments.
  */
 export async function exportScenePng(
   doc: SceneDocument,
@@ -580,6 +828,14 @@ export async function exportScenePng(
   const scale = typeof options.scale === 'number' && options.scale > 0 ? options.scale : 1;
   const targetW = Math.max(1, Math.round(doc.width * scale));
   const targetH = Math.max(1, Math.round(doc.height * scale));
+
+  if (!isJsdomRuntime() && doc.layers.length > 0) {
+    const offscreen = await renderSceneToOffscreenCanvas(doc, { scale });
+    if (offscreen) {
+      const bytes = await canvasToBytes(offscreen, 'image/png');
+      if (bytes && bytes.byteLength > 0) return bytes;
+    }
+  }
 
   if (options.canvasEl) {
     const canvas =
@@ -595,7 +851,7 @@ export async function exportScenePng(
 }
 
 /**
- * Exports the full `SceneDocument` as WebP bytes. Uses Canvas2D `toBlob` in browser
+ * Exports the full `SceneDocument` as WebP bytes. Uses full-resolution offscreen rendering in browser
  * or returns a valid RIFF/WEBP container in headless/jsdom environments.
  */
 export async function exportSceneWebp(
@@ -606,6 +862,16 @@ export async function exportSceneWebp(
     typeof options.quality === 'number' && Number.isFinite(options.quality)
       ? clamp01(options.quality)
       : 0.9;
+
+  if (!isJsdomRuntime() && doc.layers.length > 0) {
+    const offscreen = await renderSceneToOffscreenCanvas(doc, { scale: options.scale });
+    if (offscreen) {
+      const bytes = await canvasToBytes(offscreen, 'image/webp', quality);
+      if (bytes && bytes.byteLength >= 12) {
+        return bytes;
+      }
+    }
+  }
 
   if (options.canvasEl) {
     const bytes = await canvasToBytes(options.canvasEl, 'image/webp', quality);
@@ -736,6 +1002,36 @@ export async function exportPerLayerPngs(
 
   for (const layer of doc.layers) {
     if (!options.includeHidden && !layer.visible) continue;
+
+    if (!isJsdomRuntime()) {
+      const src = layer.type === 'raster' ? resolveExportRasterSrc(layer.data ?? {}) : '';
+      if (src.startsWith('data:image/png;base64,') && typeof atob === 'function') {
+        try {
+          const bin = atob(src.slice('data:image/png;base64,'.length));
+          const pngBytes = new Uint8Array(bin.length);
+          for (let i = 0; i < bin.length; i += 1) {
+            pngBytes[i] = bin.charCodeAt(i);
+          }
+          if (pngBytes.byteLength > 8) {
+            results.push({ layerId: layer.id, name: layer.name, bytes: pngBytes });
+            continue;
+          }
+        } catch {
+          // Diger yol ile ciz
+        }
+      }
+      const offscreen = await renderSceneToOffscreenCanvas(doc, {
+        onlyLayerId: layer.id,
+        transparentBg: true,
+      });
+      if (offscreen) {
+        const bytes = await canvasToBytes(offscreen, 'image/png');
+        if (bytes && bytes.byteLength > 0) {
+          results.push({ layerId: layer.id, name: layer.name, bytes });
+          continue;
+        }
+      }
+    }
 
     const data = layer.data ?? {};
     const width = typeof data.width === 'number' && data.width > 0 ? Math.round(data.width) : 64;
