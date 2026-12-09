@@ -46,12 +46,18 @@ python -m venv apps/api/.venv
 
 # 6) Geliştirme sunucularını iki ayrı terminalde başlat
 # Terminal A (Backend API - Port 8010):
-./apps/api/.venv/Scripts/uvicorn main:app --app-dir apps/api --host 127.0.0.1 --port 8010 --reload
+$env:PYTHONPATH = 'apps'   # Linux/Mac: export PYTHONPATH=apps
+./apps/api/.venv/Scripts/uvicorn api.main:app --host 127.0.0.1 --port 8010 --reload
 # (Alternatif offline SQLite WAL modu için: ORESIM_DATABASE_URL=sqlite+aiosqlite:///./data/otoresim.db)
 
 # Terminal B (Frontend Studio - Port 5175):
 npm run dev:web
 ```
+
+### Tek Tıkla Başlat / Durdur (Windows)
+- **`baslat.bat`**: Docker PostgreSQL'i açar, veritabanı şemasını günceller, API (`8010`) ve arayüzü (`5175`) ayrı pencerelerde başlatır, hazır olunca tarayıcıyı açar. Parametreler: `--no-pause`, `--no-browser`.
+- **`durdur.bat`**: Yalnızca OtoResim pencerelerini/portlarını kapatır ve PostgreSQL'i durdurur (veriler korunur). `--temizle` verileri de siler (onay ister).
+- İlk kurulum (venv, `npm install`, `.env`) bir kez yapılmış olmalıdır; sonrasında yalnızca `baslat.bat` yeterlidir.
 
 ### Tüm Doğrulama Testlerini Tek Seferde Koşma
 ```powershell
