@@ -912,5 +912,25 @@ describe('OtoResim Remediation R1–R6 End-to-End Integration Suite', () => {
     expect(textLayer?.data?.colorHex).toBe('#E8B204');
     expect(textLayer?.data?.align).toBe('center');
     expect(textLayer?.data?.boundsWidth).toBe(800);
+
+    // layer.create data.fillColor verildiginde parlak maviye (#2563EB) dusmemeli
+    useStudioStore.getState().dispatchCommand({
+      actor: 'ai_agent',
+      commandId: 'layer.create',
+      params: {
+        name: 'Sıcak Zemin',
+        type: 'shape',
+        semanticRole: 'background',
+        x: 0,
+        y: 0,
+        width: 1920,
+        height: 1080,
+        data: { fillColor: '#231710', width: 1920, height: 1080 },
+      },
+    });
+    const bgLayer = useStudioStore
+      .getState()
+      .document.layers.find((l) => l.name === 'Sıcak Zemin');
+    expect(bgLayer?.data?.fillHex).toBe('#231710');
   });
 });

@@ -207,13 +207,33 @@ export const handleLayerCreate: CommandHandler = (doc, payload) => {
   if (
     rawData.fillHex === undefined &&
     (params.fillHex !== undefined ||
+      params.fillColor !== undefined ||
+      rawData.fillColor !== undefined ||
       params.fill !== undefined ||
       rawData.fill !== undefined ||
+      params.colorHex !== undefined ||
+      rawData.colorHex !== undefined ||
       params.color !== undefined ||
-      rawData.color !== undefined)
+      rawData.color !== undefined ||
+      params.backgroundColor !== undefined ||
+      rawData.backgroundColor !== undefined ||
+      params.bgHex !== undefined ||
+      rawData.bgHex !== undefined)
   ) {
     rawData.fillHex = String(
-      params.fillHex ?? params.fill ?? rawData.fill ?? params.color ?? rawData.color,
+      params.fillHex ??
+        params.fillColor ??
+        rawData.fillColor ??
+        params.fill ??
+        rawData.fill ??
+        params.colorHex ??
+        rawData.colorHex ??
+        params.color ??
+        rawData.color ??
+        params.backgroundColor ??
+        rawData.backgroundColor ??
+        params.bgHex ??
+        rawData.bgHex,
     );
   }
 
@@ -231,8 +251,16 @@ export const handleLayerCreate: CommandHandler = (doc, payload) => {
     rawData.shape = shapeKind;
     rawData.width = width;
     rawData.height = height;
-    rawData.fillHex = String(params.fillHex ?? rawData.fillHex ?? '#2563EB');
-    rawData.strokeHex = String(params.strokeHex ?? rawData.strokeHex ?? '#FFFFFF');
+    rawData.fillHex = String(params.fillHex ?? params.fillColor ?? rawData.fillHex ?? '#1E1E24');
+    const resolvedStroke =
+      params.strokeHex ??
+      params.strokeColor ??
+      rawData.strokeHex ??
+      rawData.strokeColor ??
+      rawData.stroke;
+    if (resolvedStroke !== undefined) {
+      rawData.strokeHex = String(resolvedStroke);
+    }
     if (params.strokeWidth !== undefined || rawData.strokeWidth !== undefined) {
       rawData.strokeWidth = Number(params.strokeWidth ?? rawData.strokeWidth ?? 2);
     }
@@ -576,9 +604,15 @@ export const handleColorApply603010: CommandHandler = (doc, payload) => {
               : undefined;
 
       if (assignedColor || layer.type === 'shape' || layer.type === 'text') {
+        const isBackground =
+          layer.semanticRole === 'background' || layer.semanticRole === 'backdrop';
         const resolved =
           assignedColor ??
-          (layer.type === 'text' ? palette.accentHex : palette.secondaryHex);
+          (isBackground
+            ? palette.primaryHex
+            : layer.type === 'text'
+              ? palette.accentHex
+              : palette.secondaryHex);
         layer.data = {
           ...(layer.data ?? {}),
           palette603010: palette,

@@ -717,3 +717,94 @@ async def test_exact_masabasi_minimal_chameleon_hex_tail_no_extras(
     assert text_cmd["params"]["color"] == "#E8B204"
     assert text_cmd["params"]["colorHex"] == "#E8B204"
     assert text_cmd["params"]["align"] == "center"
+
+
+@pytest.mark.asyncio
+async def test_clarification_answer_without_draw_verb_triggers_hybrid_image_gen(
+    db_session_factory: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured_prompts: list[str] = []
+    icon_b64 = _make_subject_on_solid_backdrop(120, (35, 23, 16), (232, 178, 4))
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if ":generateContent" in url:
+            body = json.loads(request.content.decode("utf-8"))
+            captured_prompts.append(str(body["contents"][0]["parts"][0]["text"]))
+            return httpx.Response(
+                200,
+                json={
+                    "candidates": [
+                        {
+                            "content": {
+                                "parts": [
+                                    {"inlineData": {"mimeType": "image/png", "data": icon_b64}}
+                                ]
+                            }
+                        }
+                    ]
+                },
+            )
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "message": {
+                            "role": "assistant",
+                            "content": '{"intent": "edit", "complexity": "routine"}',
+                        }
+                    }
+                ]
+            },
+        )
+
+    log_repo = LogRepository(session_factory=db_session_factory)
+    monkeypatch.setattr("api.core.observability.LogRepository", lambda: log_repo)
+    proxy = AntigravityProxyClient(transport=httpx.MockTransport(handler), log_repo=log_repo)
+    orchestrator = DesignDirectorOrchestrator(proxy_client=proxy, log_repo=log_repo)
+
+    msg1 = (
+        "Ben bir logo yapmak istiyorum bu Masabaşı kuluübü adında bir kutu oyunu kulübünün "
+        "logosu olucak HEX: #E8B204 minimal ve basit bir görünüm istiyorum "
+        "nasıl bir logo yapabilirim"
+    )
+    msg2 = (
+        "Yazı Stili Tercihi Cinzel Decorative ailesinin Bold u olablir\n\n"
+        "daha sıcak renkler olsun\n\n"
+        "Ekstra Kutu Oyunu İpucu hiçbir yerde ekstra birşey olmasın basa başında oturan bir "
+        "bukalemun ve masain m harfini andıran bir örtüsü olucak bunlar geometrik şekillerden "
+        "olucak ve bukalemeun kuyruğu belli belirsiz bir altıgen şeklinde olucak"
+    )
+
+    res = await orchestrator.run_turn(
+        project_id="proj-clarify-answer",
+        message=msg2,
+        history=[
+            {"role": "user", "content": msg1},
+            {"role": "assistant", "content": "Yazı stili ve sembol tercihiniz nedir?"},
+        ],
+        scene_json={
+            "mode": "logo",
+            "width": 1920,
+            "height": 1080,
+            "layers": [],
+            "brandName": "Masabaşı kuluübü",
+        },
+    )
+
+    assert len(captured_prompts) == 1
+    p = captured_prompts[0]
+    assert "M" in p
+    assert "strictly no letters" not in p.lower()
+    assert "board game table" not in p.lower()
+    assert "dice, pawns, meeples" in p.lower()
+    assert "#231710" in p
+
+    cmds = res["ghostPatch"]["commands"]
+    assert cmds[0]["params"]["data"]["fillHex"] == "#231710"
+    text_cmd = next(c for c in cmds if c["commandId"] == "text.create")
+    assert text_cmd["params"]["text"] == "MASABAŞI KULÜBÜ"
+    assert text_cmd["params"]["colorHex"] == "#E8B204"
+    assert text_cmd["params"]["align"] == "center"

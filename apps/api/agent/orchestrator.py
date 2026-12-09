@@ -216,18 +216,19 @@ def _clean_verbose_color_specs(text: str) -> str:
 
 def _detect_monogram_letter(text: str) -> str:
     m_quoted = re.search(
-        r"""['"]([A-Za-zÇĞİÖŞÜçğıöşü])['"]\s*(?:harf(?:i|ine|li)?|hafine)""",
+        r"""['"]([A-Za-zÇĞİÖŞÜçğıöşü])['"]\s*(?:harf(?:i|ine|ini|li|inden|iyle)?|hafine)""",
         text,
         re.IGNORECASE,
     )
     if m_quoted:
         return _turkish_upper(m_quoted.group(1))
-    m_upper = re.search(
-        r"\b([A-ZÇĞİÖŞÜ])\s*(?:harf(?:i|ine|li)?|hafine)\b",
+    m_letter = re.search(
+        r"(?:^|[\s(])([A-Za-zÇĞİÖŞÜçğıöşü])\s+(?:harf(?:i|ine|ini|li|inden|iyle)?|hafine)\b",
         text,
+        re.IGNORECASE,
     )
-    if m_upper:
-        return _turkish_upper(m_upper.group(1))
+    if m_letter:
+        return _turkish_upper(m_letter.group(1))
     return ""
 
 
@@ -330,30 +331,63 @@ def _collect_substantive_user_context(
     joined = " | ".join(substantive_parts)
     hints: list[str] = []
     j_lower = joined.lower()
+    monogram = _detect_monogram_letter(joined)
     if "bukalemun" in j_lower:
-        hints.append("minimalist chameleon mascot")
+        hints.append("minimalist geometric chameleon mascot")
+    if any(
+        k in j_lower for k in ("masa başında", "basa başında", "masa basinda", "masada", "masa")
+    ):
+        if monogram and any(k in j_lower for k in ("örtü", "ortu")):
+            hints.append(
+                f"minimal geometric table with table-cloth forming a clean '{monogram}' silhouette"
+            )
+        else:
+            hints.append("minimal geometric table silhouette")
     if "altıgen" in j_lower or "altigen" in j_lower:
         if "kuyru" in j_lower:
-            hints.append("tail shaped as a geometric hexagon")
+            hints.append("chameleon tail subtly shaped as a geometric hexagon")
     if any(k in j_lower for k in ("minimal", "basit", "sade")):
-        hints.append("flat minimalist geometric vector mark, no extra scene props")
-    monogram = _detect_monogram_letter(joined)
+        hints.append("flat minimalist geometric vector mark, no extra clutter")
     if monogram:
-        hints.append(f"subtle {monogram}-shaped silhouette monogram")
+        hints.append(f"subtle '{monogram}' letterform monogram integration")
     if hints:
         return f"{joined} ({', '.join(hints)})"
     return joined
+
+
+_CLARIFICATION_DECISION_HINTS = (
+    "olsun",
+    "olacak",
+    "olucak",
+    "şeklinde",
+    "seklinde",
+    "oturan",
+    "andıran",
+    "andiran",
+    "gibi",
+    "tercihi",
+)
+
+_PURE_EDIT_ONLY_HINTS = (
+    "60-30-10",
+    "kenar ışığı",
+    "kenar isigi",
+    "yay büküm",
+    "yay bukum",
+    "yazıyı büyüt",
+    "yaziyi buyut",
+    "kompozisyonu",
+)
 
 
 def _should_generate_image_asset(
     message: str,
     mode: str,
     history: list[dict[str, str]] | None,
+    *,
+    layer_count: int = 0,
 ) -> bool:
     lowered = message.strip().lower()
-    has_draw_action = any(k in lowered for k in _DRAW_ACTION_KEYWORDS)
-    if not has_draw_action:
-        return False
     combined = lowered
     if isinstance(history, list):
         user_turns = [
@@ -364,9 +398,23 @@ def _should_generate_image_asset(
         fallback_recent = [str(h.get("content") or "").lower() for h in history[-8:]]
         recent = " ".join(user_turns[-12:] if user_turns else fallback_recent)
         combined = f"{recent} {lowered}"
-    if mode in ("logo", "character"):
+
+    has_draw_action = any(k in lowered for k in _DRAW_ACTION_KEYWORDS)
+    has_visual_subject = mode in ("logo", "character") or any(
+        k in combined for k in _IMAGE_GEN_KEYWORDS
+    )
+    if has_draw_action:
+        return has_visual_subject
+
+    is_pure_edit = any(k in lowered for k in _PURE_EDIT_ONLY_HINTS)
+    if is_pure_edit and layer_count > 0:
+        return False
+
+    has_history = isinstance(history, list) and len(history) > 0
+    has_decision_phrase = any(k in lowered for k in _CLARIFICATION_DECISION_HINTS)
+    if has_history and has_visual_subject and (layer_count == 0 or has_decision_phrase):
         return True
-    return any(k in combined for k in _IMAGE_GEN_KEYWORDS)
+    return False
 
 
 def _pick_rare_font_for_context(context_text: str) -> str:
@@ -412,12 +460,25 @@ def _extract_brand_title_from_text(text: str, scene_brand_name: str = "") -> str
 
 def _resolve_bg_hex_from_text(text: str) -> str:
     lowered = text.lower()
-    if any(k in lowered for k in ("koyu kahverengi", "kahverengi", "kahve rengi")):
+    if any(k in lowered for k in ("açık", "acik", "krem", "beyaz zemin")):
+        return "#F8FAFC"
+    if any(
+        k in lowered
+        for k in (
+            "koyu kahverengi",
+            "kahverengi",
+            "kahve rengi",
+            "daha sıcak",
+            "daha sicak",
+            "sıcak renk",
+            "sicak renk",
+            "kehribar",
+            "hardal",
+        )
+    ):
         return "#231710"
     if any(k in lowered for k in ("siyah zemin", "simsiyah", "mat siyah")):
         return "#0A0A0A"
-    if any(k in lowered for k in ("açık", "acik", "krem", "beyaz")):
-        return "#F8FAFC"
     if any(k in lowered for k in ("lacivert", "gece mavisi")):
         return "#0F172A"
     return "#141418"
@@ -453,11 +514,21 @@ def _build_deterministic_design_spec(
     neg_parts: list[str] = []
     if not _is_culinary_context(full_context_text):
         neg_parts.append("food, soup, cooking recipes, chefs, kitchens, painter easels")
+    wants_table = any(
+        k in full_context_text.lower()
+        for k in ("masa başında", "basa başında", "masa basinda", "masada", "masa", "örtü", "ortu")
+    )
     if is_minimal:
-        neg_parts.append(
-            "board game table, dice, meeple pieces, cartoon scene, "
-            "cluttered background, 3D textures"
-        )
+        if wants_table:
+            neg_parts.append(
+                "dice, pawns, meeples, playing cards, game grid squares, "
+                "cartoon clutter, 3D realistic textures"
+            )
+        else:
+            neg_parts.append(
+                "board game table, dice, pawns, meeple pieces, cartoon scene, "
+                "cluttered background, 3D textures"
+            )
 
     return {
         "imagePromptEn": full_context_text[:2200],
@@ -1104,7 +1175,12 @@ class DesignDirectorOrchestrator:
         )
         mode = str(safe_scene.get("mode") or "free")
         is_discovery = _is_advice_discovery_request(message, intent_info)
-        should_gen_image = not is_discovery and _should_generate_image_asset(message, mode, history)
+        should_gen_image = not is_discovery and _should_generate_image_asset(
+            message,
+            mode,
+            history,
+            layer_count=layer_count,
+        )
         selected_model = self._select_execution_model(
             gears=gears,
             layer_count=layer_count,
