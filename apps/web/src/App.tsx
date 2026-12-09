@@ -668,10 +668,17 @@ export function App() {
     }
 
     try {
+      const priorHistory = useAgentStore
+        .getState()
+        .messages.filter((m) => m.id !== userMsg.id && (m.role === 'user' || m.role === 'assistant'))
+        .slice(-10)
+        .map((m) => ({ role: m.role, content: m.content }));
+
       const response = await apiClient.agentChat(
         {
           projectId: studio.projectId,
           message: text,
+          history: priorHistory,
           sceneJson: studio.document,
           snapshotBase64,
           deepThink: store.deepThink,

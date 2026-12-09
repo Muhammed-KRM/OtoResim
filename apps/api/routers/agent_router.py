@@ -56,6 +56,7 @@ class AgentChatRequest(BaseModel):
 
     projectId: str = Field(..., min_length=1, max_length=128)
     message: str = Field(..., min_length=1, max_length=8000)
+    history: list[dict[str, str]] = Field(default_factory=list)
     sceneJson: dict[str, Any] | None = None
     snapshotBase64: str | None = None
     deepThink: bool = False
@@ -158,6 +159,7 @@ async def agent_chat(
     result = await orchestrator.run_turn(
         project_id=payload.projectId,
         message=payload.message,
+        history=payload.history,
         scene_json=effective_scene,
         snapshot_base64=payload.snapshotBase64,
         deep_think=payload.deepThink,
@@ -176,6 +178,7 @@ async def agent_chat(
     return AgentChatResponse(
         reply=result["reply"],
         ghostPatch=result.get("ghostPatch"),
+        clarificationOptions=result.get("clarificationOptions", []),
         executedVerification=bool(result.get("executedVerification", False)),
         modelUsed=result["modelUsed"],
         correlationId=result["correlationId"],

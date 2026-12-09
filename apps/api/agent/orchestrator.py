@@ -325,6 +325,7 @@ class DesignDirectorOrchestrator:
         *,
         project_id: str,
         message: str,
+        history: list[dict[str, str]] | None = None,
         scene_json: dict[str, Any] | None = None,
         snapshot_base64: str | None = None,
         deep_think: bool = False,
@@ -406,11 +407,19 @@ class DesignDirectorOrchestrator:
 
         start = time.perf_counter()
         system_prompt = _DISCOVER_SYSTEM_PROMPT if is_discovery else _DIRECTOR_SYSTEM_PROMPT
+        chat_messages: list[dict[str, Any]] = [{"role": "system", "content": system_prompt}]
+        if isinstance(history, list):
+            for item in history[-10:]:
+                if not isinstance(item, dict):
+                    continue
+                role = item.get("role")
+                content = str(item.get("content") or "").strip()
+                if role in ("user", "assistant") and content:
+                    chat_messages.append({"role": role, "content": content[:2000]})
+        chat_messages.append({"role": "user", "content": user_content})
+
         completion = await self._proxy_client.chat_completions(
-            [
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": user_content},
-            ],
+            chat_messages,
             tools=None if is_discovery else to_openai_tools(),
             model=selected_model,
         )

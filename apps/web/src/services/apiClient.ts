@@ -346,6 +346,7 @@ export const apiClient = {
     payload: {
       projectId: string;
       message: string;
+      history?: Array<{ role: string; content: string }>;
       sceneJson?: SceneDocument;
       snapshotBase64?: string;
       deepThink?: boolean;
