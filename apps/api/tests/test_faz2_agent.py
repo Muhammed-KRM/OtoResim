@@ -656,3 +656,26 @@ async def test_orchestrator_logo_draw_uses_image_generation_and_rare_font():
     assert patch["commands"][2]["commandId"] == "text.create"
     assert patch["commands"][2]["params"]["color"] == "#E8B204"
     assert patch["commands"][2]["params"]["fontFamily"] == "Cinzel Decorative"
+
+
+def test_split_generated_image_into_multiple_selectable_layers():
+    import cv2
+    import numpy as np
+    from api.agent.orchestrator import _split_generated_image_into_layers
+
+    img = np.full((200, 200, 3), (35, 23, 16), dtype=np.uint8)
+    cv2.rectangle(img, (40, 20), (160, 50), (4, 178, 232), thickness=-1)
+    cv2.circle(img, (100, 125), 40, (4, 178, 232), thickness=-1)
+    ok, buf = cv2.imencode(".png", cv2.cvtColor(img, cv2.COLOR_RGB2BGR))
+    assert ok
+
+    layers = _split_generated_image_into_layers(
+        buf.tobytes(),
+        target_x=510,
+        target_y=90,
+        target_size=900,
+        brand_title="Masabaşı",
+    )
+    assert len(layers) == 2
+    assert all(cmd["commandId"] == "layer.create" for cmd in layers)
+    assert layers[0]["params"]["y"] < layers[1]["params"]["y"]

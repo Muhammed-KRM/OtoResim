@@ -7,6 +7,9 @@ import time
 from collections.abc import Awaitable, Callable
 from typing import Any
 
+import cv2
+import numpy as np
+
 from api.agent.mcp_tools import (
     build_ghost_patch,
     parse_completion_response,
@@ -19,6 +22,7 @@ from api.core.observability import get_correlation_id, trace_call
 from api.core.security import redact_secrets
 from api.db.log_repository import LogRepository
 from api.providers.antigravity_proxy import AntigravityProxyClient
+from api.vision.layer_decomposer import encode_rgba_to_png_b64
 
 WsSendFn = Callable[[dict[str, Any]], Awaitable[Any]]
 
@@ -123,6 +127,136 @@ def _extract_brand_title_from_text(text: str) -> str:
     if m and m.group(1).strip():
         return m.group(1).strip()
     return ""
+
+
+def _split_generated_image_into_layers(
+    image_bytes: bytes,
+    *,
+    target_x: int,
+    target_y: int,
+    target_size: int,
+    brand_title: str,
+) -> list[dict[str, Any]]:
+    """Uretilen gorseli seffaf arka planli, ayri secilebilir parcali katmanlara boler."""
+    arr = np.frombuffer(image_bytes, dtype=np.uint8)
+    decoded = cv2.imdecode(arr, cv2.IMREAD_UNCHANGED)
+    if decoded is None or decoded.ndim < 2:
+        return []
+
+    if decoded.ndim == 2:
+        rgba = cv2.cvtColor(decoded, cv2.COLOR_GRAY2RGBA)
+    elif decoded.shape[2] == 3:
+        rgba = cv2.cvtColor(decoded, cv2.COLOR_BGR2RGBA)
+    else:
+        rgba = cv2.cvtColor(decoded, cv2.COLOR_BGRA2RGBA)
+
+    img_h, img_w = rgba.shape[:2]
+    if img_h < 8 or img_w < 8:
+        return []
+
+    rgb = rgba[:, :, :3].astype(np.float32)
+    alpha = rgba[:, :, 3]
+    if np.any(alpha == 0) and np.any(alpha > 0):
+        fg_mask = (alpha > 16).astype(np.uint8)
+    else:
+        border_pixels = np.concatenate(
+            [rgb[0, :, :], rgb[-1, :, :], rgb[:, 0, :], rgb[:, -1, :]],
+            axis=0,
+        )
+        bg_median = np.median(border_pixels, axis=0)
+        dist = np.linalg.norm(rgb - bg_median, axis=2)
+        fg_mask = (dist > 26.0).astype(np.uint8)
+
+    # Kucuk harf/parca bosluklarini yatayda hafifce birlestirerek anlamli bloklar olustur
+    kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (max(5, img_w // 48), 5))
+    grouped = cv2.dilate(fg_mask, kernel, iterations=1)
+    num_labels, labels_map, stats, _ = cv2.connectedComponentsWithStats(grouped, connectivity=8)
+
+    total_area = img_h * img_w
+    min_area = max(32, int(0.002 * total_area))
+    components: list[tuple[int, int, int, int, int, int]] = []
+    for idx in range(1, num_labels):
+        area = int(stats[idx, cv2.CC_STAT_AREA])
+        if area < min_area:
+            continue
+        x = int(stats[idx, cv2.CC_STAT_LEFT])
+        y = int(stats[idx, cv2.CC_STAT_TOP])
+        w = int(stats[idx, cv2.CC_STAT_WIDTH])
+        h = int(stats[idx, cv2.CC_STAT_HEIGHT])
+        components.append((area, idx, x, y, w, h))
+
+    if len(components) <= 1:
+        # Tek bloksa bile arka plani seffaflastirilmis temiz RGBA katmani uret
+        clean_rgba = rgba.copy()
+        clean_rgba[fg_mask == 0, 3] = 0
+        clean_b64 = encode_rgba_to_png_b64(clean_rgba)
+        return [
+            {
+                "commandId": "layer.create",
+                "params": {
+                    "name": f"{brand_title or 'AI'} Ana Tasarım",
+                    "type": "raster",
+                    "semanticRole": "subject",
+                    "x": target_x,
+                    "y": target_y,
+                    "width": target_size,
+                    "height": target_size,
+                    "data": {
+                        "width": target_size,
+                        "height": target_size,
+                        "imageB64": clean_b64,
+                        "mimeType": "image/png",
+                        "dataUri": f"data:image/png;base64,{clean_b64}",
+                    },
+                },
+            }
+        ]
+
+    # En buyuk ilk 8 parcayi al, yukaridan asagiya veya alana gore sirala
+    components.sort(key=lambda c: c[0], reverse=True)
+    selected = components[:8]
+    selected.sort(key=lambda c: c[3])
+
+    scale_x = target_size / float(img_w)
+    scale_y = target_size / float(img_h)
+    layer_cmds: list[dict[str, Any]] = []
+    for part_num, (area, comp_idx, bx, by, bw, bh) in enumerate(selected, start=1):
+        crop_rgba = rgba[by : by + bh, bx : bx + bw].copy()
+        comp_mask = (labels_map[by : by + bh, bx : bx + bw] == comp_idx) & (
+            fg_mask[by : by + bh, bx : bx + bw] > 0
+        )
+        crop_rgba[~comp_mask, 3] = 0
+        if not np.any(crop_rgba[:, :, 3] > 0):
+            continue
+        crop_b64 = encode_rgba_to_png_b64(crop_rgba)
+        out_x = int(round(target_x + bx * scale_x))
+        out_y = int(round(target_y + by * scale_y))
+        out_w = max(8, int(round(bw * scale_x)))
+        out_h = max(8, int(round(bh * scale_y)))
+        is_main = area == selected[0][0] or (bw * bh > 0.2 * total_area)
+        role_label = "Ana Amblem" if is_main else f"Parça {part_num}"
+        layer_cmds.append(
+            {
+                "commandId": "layer.create",
+                "params": {
+                    "name": f"{brand_title or 'Logo'} · {role_label}",
+                    "type": "raster",
+                    "semanticRole": "subject" if part_num == 1 else "accent_part",
+                    "x": out_x,
+                    "y": out_y,
+                    "width": out_w,
+                    "height": out_h,
+                    "data": {
+                        "width": out_w,
+                        "height": out_h,
+                        "imageB64": crop_b64,
+                        "mimeType": "image/png",
+                        "dataUri": f"data:image/png;base64,{crop_b64}",
+                    },
+                },
+            }
+        )
+    return layer_cmds
 
 _DISCOVER_SYSTEM_PROMPT = (
     "Sen OtoResim'in AI Tasarim Danismanisin. Kullanici henuz fikir/oneri soruyor veya tasarim "
@@ -504,7 +638,15 @@ class DesignDirectorOrchestrator:
                 data_uri = f"data:{img_res.mime_type};base64,{img_b64}"
                 size = min(canvas_w, canvas_h) - 180
                 img_x = max(0, (canvas_w - size) // 2)
-                img_y = max(20, (canvas_h - size) // 2 - (40 if brand_title else 0))
+                img_y = max(20, (canvas_h - size) // 2)
+
+                split_layers = _split_generated_image_into_layers(
+                    img_res.image_bytes,
+                    target_x=img_x,
+                    target_y=img_y,
+                    target_size=size,
+                    brand_title=brand_title,
+                )
 
                 img_commands: list[dict[str, Any]] = [
                     {
@@ -520,49 +662,55 @@ class DesignDirectorOrchestrator:
                             "data": {"width": canvas_w, "height": canvas_h, "fillHex": bg_hex},
                         },
                     },
-                    {
-                        "commandId": "layer.create",
-                        "params": {
-                            "name": f"{brand_title or 'AI'} Logo Görseli",
-                            "type": "raster",
-                            "semanticRole": "subject",
-                            "x": img_x,
-                            "y": img_y,
-                            "width": size,
-                            "height": size,
-                            "data": {
-                                "width": size,
-                                "height": size,
-                                "imageB64": img_b64,
-                                "mimeType": img_res.mime_type,
-                                "dataUri": data_uri,
-                            },
-                        },
-                    },
                 ]
-                if brand_title:
+                if split_layers:
+                    img_commands.extend(split_layers)
+                else:
                     img_commands.append(
                         {
-                            "commandId": "text.create",
+                            "commandId": "layer.create",
                             "params": {
-                                "name": brand_title,
-                                "text": brand_title.upper(),
-                                "x": max(80, canvas_w // 2 - 260),
-                                "y": min(canvas_h - 60, img_y + size + 58),
-                                "fontSize": 56,
-                                "fontFamily": rare_font,
-                                "fontWeight": "700",
-                                "color": accent_hex,
+                                "name": f"{brand_title or 'AI'} Logo Görseli",
+                                "type": "raster",
+                                "semanticRole": "subject",
+                                "x": img_x,
+                                "y": img_y,
+                                "width": size,
+                                "height": size,
+                                "data": {
+                                    "width": size,
+                                    "height": size,
+                                    "imageB64": img_b64,
+                                    "mimeType": img_res.mime_type,
+                                    "dataUri": data_uri,
+                                },
                             },
                         }
                     )
+                    if brand_title:
+                        img_commands.append(
+                            {
+                                "commandId": "text.create",
+                                "params": {
+                                    "name": brand_title,
+                                    "text": brand_title.upper(),
+                                    "x": max(80, canvas_w // 2 - 260),
+                                    "y": min(canvas_h - 40, img_y + size + 36),
+                                    "fontSize": 56,
+                                    "fontFamily": rare_font,
+                                    "fontWeight": "700",
+                                    "color": accent_hex,
+                                },
+                            }
+                        )
 
+                part_count = max(1, len(img_commands) - 1)
                 ghost_patch = build_ghost_patch(
                     img_commands,
-                    summary=f"{brand_title or 'Özel'} AI Logo Taslağı",
+                    summary=f"{brand_title or 'Özel'} Parçalı AI Taslağı",
                     rationale=(
-                        f"{img_res.model_name} ile üretildi; tipografi için nadir "
-                        f"'{rare_font}' fontu ve {accent_hex} vurgu rengi uygulandı."
+                        f"{img_res.model_name} ile üretildi ve {part_count} seçilebilir "
+                        f"katmana ayrıştırıldı ({accent_hex} vurgu, '{rare_font}' stili)."
                     ),
                     canvas_width=canvas_w,
                     canvas_height=canvas_h,
@@ -570,8 +718,9 @@ class DesignDirectorOrchestrator:
                 return {
                     "reply": (
                         f"İsteğiniz doğrultusunda ({accent_hex} ana renk, {bg_hex} zemin ve "
-                        f"nadir '{rare_font}' yazı tipiyle) görsel tasarım oluşturuldu. "
-                        "Tuvalde inceleyip 'Onayla ve Uygula' veya 'Vazgeç' diyebilirsiniz."
+                        f"nadir '{rare_font}' stiliyle) görsel üretilip {part_count} ayrı "
+                        "seçilebilir katmana bölündü. Sağdaki Katmanlar listesinden her parçayı "
+                        "ayrı seçip taşıyabilir veya gizleyebilirsiniz."
                     ),
                     "ghostPatch": ghost_patch,
                     "clarificationOptions": [],
