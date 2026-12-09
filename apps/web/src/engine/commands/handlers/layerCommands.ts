@@ -164,8 +164,12 @@ function assertSketchColor(value: unknown): SketchSemanticColor {
 
 function assertShapeKind(value: unknown): ShapeKind {
   if (value === undefined) return 'rect';
-  if (typeof value === 'string' && VALID_SHAPE_KINDS.includes(value as ShapeKind)) {
-    return value as ShapeKind;
+  if (typeof value === 'string') {
+    const normalized = value.trim().toLowerCase();
+    if (VALID_SHAPE_KINDS.includes(normalized as ShapeKind)) {
+      return normalized as ShapeKind;
+    }
+    return 'rect';
   }
   throw new Error(`Invalid shapeKind: ${String(value)}. Expected 'rect' or 'ellipse'`);
 }

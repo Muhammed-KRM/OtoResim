@@ -176,9 +176,12 @@ export function App() {
           commands: restoredPatch.commands,
         },
         useStudioStore.getState().document,
+        { allowPartial: true },
       );
       if (staged?.ok && staged.staged) {
         setStagedPreviewDoc(staged.staged.previewDoc);
+      } else {
+        useAgentStore.getState().clearPendingPatch();
       }
     }
   }, []);
@@ -694,18 +697,30 @@ export function App() {
             commands: response.ghostPatch.commands,
           },
           studio.document,
+          { allowPartial: true },
         );
         if (staged?.ok && staged.staged) {
           setStagedPreviewDoc(staged.staged.previewDoc);
+          const effectiveCommands =
+            staged.appliedCommands && staged.appliedCommands.length > 0
+              ? staged.appliedCommands
+              : response.ghostPatch.commands;
+          store.setPendingPatch({
+            patchId: response.ghostPatch.patchId,
+            summary: response.ghostPatch.summary,
+            rationale: response.ghostPatch.rationale,
+            commands: effectiveCommands,
+            status: 'pending',
+            approvedByVlm: response.executedVerification,
+            ...(staged.warnings && staged.warnings.length > 0
+              ? { critique: `Not: ${staged.warnings.length} ikincil adım atlandı.` }
+              : {}),
+          });
+        } else {
+          store.setError(
+            staged?.error ?? 'Tasarım önizlemesi tuvale uygulanamadı. Lütfen tekrar deneyin.',
+          );
         }
-        store.setPendingPatch({
-          patchId: response.ghostPatch.patchId,
-          summary: response.ghostPatch.summary,
-          rationale: response.ghostPatch.rationale,
-          commands: response.ghostPatch.commands,
-          status: 'pending',
-          approvedByVlm: response.executedVerification,
-        });
       }
     } catch (err) {
       const isAborted =

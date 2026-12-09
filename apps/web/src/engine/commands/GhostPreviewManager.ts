@@ -17,10 +17,16 @@ export interface StagedGhostPatch extends GhostPatch {
   mutatedLayerIds: string[];
 }
 
+export interface StageGhostPatchOptions {
+  allowPartial?: boolean;
+}
+
 export interface StageGhostPatchResult {
   ok: boolean;
   staged: StagedGhostPatch | null;
   error?: string;
+  warnings?: string[];
+  appliedCommands?: CommandPayload[];
 }
 
 export interface AcceptGhostPatchResult {
@@ -55,7 +61,11 @@ export class GhostPreviewManager {
    * Executes a multi-command GhostPatch on an isolated temporary CommandBus to generate a
    * non-destructive preview document without mutating the live bus or committed document.
    */
-  stage(patch: GhostPatchInput, currentDoc: SceneDocument): StageGhostPatchResult {
+  stage(
+    patch: GhostPatchInput,
+    currentDoc: SceneDocument,
+    options: StageGhostPatchOptions = {},
+  ): StageGhostPatchResult {
     if (!patch || typeof patch !== 'object') {
       return { ok: false, staged: null, error: 'GhostPatch payload must be an object' };
     }
@@ -78,19 +88,27 @@ export class GhostPreviewManager {
     let workingDoc = currentDoc;
     const collectedGhostPatches: GhostPatch[] = [];
     const mutatedLayerIds = new Set<string>();
+    const appliedCommands: CommandPayload[] = [];
+    const warnings: string[] = [];
 
     for (let i = 0; i < patch.commands.length; i += 1) {
       const command = patch.commands[i];
       const outcome = sandboxBus.execute(command, workingDoc, { previewGhost: true });
       if (!outcome.result.ok) {
+        const errMsg =
+          outcome.result.errorMessage ??
+          `Command #${i + 1} (${String(command?.commandId)}) failed during ghost preview staging`;
+        if (options.allowPartial) {
+          warnings.push(errMsg);
+          continue;
+        }
         return {
           ok: false,
           staged: null,
-          error:
-            outcome.result.errorMessage ??
-            `Command #${i + 1} (${String(command?.commandId)}) failed during ghost preview staging`,
+          error: errMsg,
         };
       }
+      appliedCommands.push(command);
       workingDoc = outcome.nextDoc;
       collectedGhostPatches.push(...outcome.ghostPatches);
       for (const layerId of outcome.mutatedLayerIds) {
@@ -98,12 +116,21 @@ export class GhostPreviewManager {
       }
     }
 
+    if (options.allowPartial && appliedCommands.length === 0) {
+      return {
+        ok: false,
+        staged: null,
+        error: warnings[0] ?? 'Önizleme komutlarının hiçbiri uygulanamadı.',
+        warnings,
+      };
+    }
+
     const previewHash = computeSceneHash(workingDoc);
     const staged: StagedGhostPatch = {
       patchId: patch.patchId,
       summary: patch.summary,
       rationale: patch.rationale,
-      commands: [...patch.commands],
+      commands: [...appliedCommands],
       status: 'pending',
       stagedAt: new Date().toISOString(),
       beforeHash,
@@ -115,7 +142,12 @@ export class GhostPreviewManager {
     };
 
     this.pending = staged;
-    return { ok: true, staged };
+    return {
+      ok: true,
+      staged,
+      ...(warnings.length > 0 ? { warnings } : {}),
+      appliedCommands,
+    };
   }
 
   /**
