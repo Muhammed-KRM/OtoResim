@@ -72,6 +72,7 @@ export function RightLayersPanel({
               <div
                 key={layer.id}
                 role="listitem"
+                title={layer.name}
                 className={`layer-row ${isSelected ? 'is-selected' : ''}`}
                 onClick={() => onSelectLayer(layer.id)}
               >
@@ -88,7 +89,9 @@ export function RightLayersPanel({
                   {layer.visible ? <Eye size={14} /> : <EyeOff size={14} />}
                 </button>
 
-                <span className="layer-row-title">{layer.name}</span>
+                <span className="layer-row-title" title={layer.name}>
+                  {layer.name}
+                </span>
                 <span className="layer-row-meta">{layer.type}</span>
 
                 <button

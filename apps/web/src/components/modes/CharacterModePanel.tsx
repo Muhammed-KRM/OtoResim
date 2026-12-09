@@ -588,13 +588,14 @@ export function CharacterModePanel({
       aria-label="Karakter Tasarım Stüdyosu"
       className="panel-section"
       style={{
+        flex: '1 1 0%',
+        minHeight: 0,
         display: 'flex',
         flexDirection: 'column',
         gap: 12,
         padding: 12,
         background: 'var(--studio-bg-surface)',
         color: 'var(--studio-text-primary)',
-        borderBottom: '1px solid var(--studio-border-subtle)',
         overflowY: 'auto',
       }}
     >

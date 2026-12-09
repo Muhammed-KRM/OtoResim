@@ -59,6 +59,8 @@ export interface LeftDirectorPanelProps {
   regionAskActive?: boolean;
   lastError?: string | null;
   collapsed?: boolean;
+  panelWidth?: number;
+  onResizeWidth?: (nextWidth: number) => void;
   draftValue?: string;
   starterPrompts?: readonly string[];
   activeTab?: DirectorPanelTab;
@@ -123,6 +125,8 @@ export function LeftDirectorPanel({
   regionAskActive = false,
   lastError = null,
   collapsed: controlledCollapsed,
+  panelWidth = 316,
+  onResizeWidth,
   draftValue,
   starterPrompts = DEFAULT_STARTER_PROMPTS,
   activeTab: controlledActiveTab,
@@ -261,8 +265,10 @@ export function LeftDirectorPanel({
       className="director-panel"
       aria-label="AI Yönetmen Paneli"
       style={{
-        width: 300,
+        position: 'relative',
+        width: panelWidth,
         minWidth: 260,
+        flexShrink: 0,
         display: 'flex',
         flexDirection: 'column',
         minHeight: 0,
@@ -272,6 +278,27 @@ export function LeftDirectorPanel({
         overflow: 'hidden',
       }}
     >
+      {onResizeWidth && (
+        <div
+          className="dock-resize-handle-x is-right-edge"
+          title="AI Yönetmen paneli genişliğini sürükleyerek ayarlayın"
+          aria-label="Sol panel genişliğini ayarla"
+          onPointerDown={(e) => {
+            e.preventDefault();
+            const startX = e.clientX;
+            const originW = panelWidth;
+            const handleMove = (ev: PointerEvent) => {
+              onResizeWidth(Math.max(260, Math.min(540, Math.round(originW + (ev.clientX - startX)))));
+            };
+            const handleUp = () => {
+              window.removeEventListener('pointermove', handleMove);
+              window.removeEventListener('pointerup', handleUp);
+            };
+            window.addEventListener('pointermove', handleMove);
+            window.addEventListener('pointerup', handleUp);
+          }}
+        />
+      )}
       {/* Üst Başlık ve Kontroller */}
       <div
         className="director-header"

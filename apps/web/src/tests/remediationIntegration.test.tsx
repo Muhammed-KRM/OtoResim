@@ -1047,4 +1047,123 @@ describe('OtoResim Remediation R1–R6 End-to-End Integration Suite', () => {
     URL.revokeObjectURL = origRevokeObjectUrl;
     clickSpy.mockRestore();
   });
+
+  it('creates editable vector layers on logo_vector_parts decompose and supports right dock tabs, collapse, and floating detach/pin', async () => {
+    const sampleB64 = buildTestPngB64(32, 32);
+    useStudioStore.getState().dispatchCommand({
+      actor: 'ai_agent',
+      commandId: 'layer.create',
+      params: {
+        layerId: 'logo-vec-src',
+        name: 'Masabaşı Logo',
+        type: 'raster',
+        semanticRole: 'subject',
+        x: 400,
+        y: 120,
+        width: 500,
+        height: 500,
+        data: {
+          width: 500,
+          height: 500,
+          imageB64: sampleB64,
+          dataUri: `data:image/png;base64,${sampleB64}`,
+          mimeType: 'image/png',
+        },
+      },
+    });
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation(async (url: string) => {
+        if (String(url).includes('/vision/decompose')) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              layers: [
+                {
+                  type: 'vector',
+                  label: 'Logo · Dış Çerçeve',
+                  semanticRole: 'outer_frame',
+                  bbox: [10, 10, 480, 480],
+                  svgMarkup:
+                    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 480"><path fill-rule="evenodd" d="M 0 0 L 480 0 L 480 480 L 0 480 Z"/></svg>',
+                  fillHex: '#F0B818',
+                  rgbaB64: sampleB64,
+                },
+                {
+                  type: 'vector',
+                  label: 'Logo · Göz / İç Detay',
+                  semanticRole: 'eye_detail',
+                  bbox: [210, 120, 32, 32],
+                  svgMarkup:
+                    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><path fill-rule="evenodd" d="M 4 4 L 28 4 L 28 28 L 4 28 Z"/></svg>',
+                  fillHex: '#F5C418',
+                  rgbaB64: sampleB64,
+                },
+              ],
+              backgroundPngB64: sampleB64,
+              correlationId: 'cid-decomp-vec',
+            }),
+          };
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            status: 'ok',
+            database: 'postgresql',
+            dbConnected: true,
+            proxyReachable: true,
+          }),
+        };
+      }),
+    );
+
+    render(<App />);
+
+    // 1. Vektörel Parçalara Ayır seçilip çalıştırıldığında type='vector' katmanlar eklenmeli
+    fireEvent.click(screen.getByRole('button', { name: /Katmanlara Ayır/i }));
+    const dialog = await screen.findByRole('dialog', {
+      name: /Akıllı Katman Ayırma/i,
+    });
+    const vecCheckbox = within(dialog).getByLabelText(/Vektörel Parçalara Ayır/i);
+    fireEvent.click(vecCheckbox);
+    fireEvent.click(within(dialog).getByRole('button', { name: /Katmanlara Ayır/i }));
+
+    await waitFor(() => {
+      const layersNow = useStudioStore.getState().document.layers;
+      const outerVec = layersNow.find((l) => l.name === 'Logo · Dış Çerçeve');
+      const eyeVec = layersNow.find((l) => l.name === 'Logo · Göz / İç Detay');
+      expect(outerVec?.type).toBe('vector');
+      expect(String(outerVec?.data?.svgMarkup ?? '')).toContain('<path fill-rule="evenodd"');
+      expect(outerVec?.data?.fillHex).toBe('#F0B818');
+      expect(eyeVec?.type).toBe('vector');
+      expect(layersNow.find((l) => l.id === 'logo-vec-src')?.visible).toBe(false);
+    });
+
+    // 2. Sağ Dock Sekme geçişi (Katmanlar tam ekran -> Bölünmüş), daraltma ve Ayır / Sabitle yüzer pencere
+    const tablist = screen.getByRole('tablist', { name: 'Sağ Panel Görünümü' });
+    fireEvent.click(within(tablist).getByRole('tab', { name: /Katmanlar/i }));
+    expect(screen.queryByLabelText('Özellikler Paneli')).toBeNull();
+    expect(screen.getByLabelText('Katmanlar Paneli')).toBeInTheDocument();
+
+    fireEvent.click(within(tablist).getByRole('tab', { name: 'Bölünmüş' }));
+    expect(screen.getByLabelText('Özellikler Paneli')).toBeInTheDocument();
+
+    // Katmanlar panelini yüzer pencere olarak ayır ve tekrar sabitle
+    fireEvent.click(screen.getByRole('button', { name: 'Katmanlar panelini ayır' }));
+    expect(screen.getByRole('region', { name: 'Katmanlar Yüzer Pencere' })).toBeInTheDocument();
+    expect(screen.getByLabelText('Katmanlar Paneli')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Katmanlar panelini sağa sabitle' }));
+    expect(screen.queryByRole('region', { name: 'Katmanlar Yüzer Pencere' })).toBeNull();
+
+    // Özellikler panelini daraltıp geri aç
+    const togglePropsBtn = screen.getByRole('button', { name: 'Özellikler panelini daralt' });
+    fireEvent.click(togglePropsBtn);
+    expect(screen.queryByLabelText('Özellikler Paneli')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Özellikler panelini genişlet' }));
+    expect(screen.getByLabelText('Özellikler Paneli')).toBeInTheDocument();
+  });
 });

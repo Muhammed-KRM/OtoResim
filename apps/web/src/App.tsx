@@ -40,6 +40,10 @@ import {
   type StudioToolId,
 } from './components/layout/LeftToolStrip.js';
 import { CanvasViewport } from './components/layout/CanvasViewport.js';
+import {
+  DockablePanelSlot,
+  type FloatingPanelGeometry,
+} from './components/layout/DockablePanelSlot.js';
 import { MobileResponsiveDrawer } from './components/layout/MobileResponsiveDrawer.js';
 import {
   DEFAULT_SKETCH_LEGEND_ITEMS,
@@ -216,6 +220,55 @@ export function App() {
   const [characterStitching, setCharacterStitching] = useState(false);
   const [isGeneratingFromPose, setIsGeneratingFromPose] = useState(false);
 
+  const [leftDockWidth, setLeftDockWidth] = useState<number>(() => {
+    try {
+      const raw = window.localStorage?.getItem('otoresim:ui:dock:v1');
+      if (raw) {
+        const parsed = JSON.parse(raw) as { leftDockWidth?: number };
+        if (typeof parsed.leftDockWidth === 'number' && parsed.leftDockWidth >= 260) {
+          return Math.min(540, parsed.leftDockWidth);
+        }
+      }
+    } catch {
+      // Yoksay
+    }
+    return 316;
+  });
+  const [rightDockWidth, setRightDockWidth] = useState<number>(() => {
+    try {
+      const raw = window.localStorage?.getItem('otoresim:ui:dock:v1');
+      if (raw) {
+        const parsed = JSON.parse(raw) as { rightDockWidth?: number };
+        if (typeof parsed.rightDockWidth === 'number' && parsed.rightDockWidth >= 280) {
+          return Math.min(600, parsed.rightDockWidth);
+        }
+      }
+    } catch {
+      // Yoksay
+    }
+    return 356;
+  });
+  const [rightDockTab, setRightDockTab] = useState<'split' | 'studio' | 'properties' | 'layers'>(
+    'split',
+  );
+  const [collapsedPanels, setCollapsedPanels] = useState<Record<string, boolean>>({});
+  const [detachedPanels, setDetachedPanels] = useState<Record<string, boolean>>({});
+  const [dockWeights, setDockWeights] = useState<{
+    studio: number;
+    properties: number;
+    layers: number;
+  }>({
+    studio: 0.36,
+    properties: 0.28,
+    layers: 0.36,
+  });
+  const [floatingGeometries, setFloatingGeometries] = useState<Record<string, FloatingPanelGeometry>>({
+    studio: { x: 420, y: 78, width: 360, height: 520 },
+    properties: { x: 520, y: 110, width: 340, height: 460 },
+    layers: { x: 640, y: 140, width: 340, height: 480 },
+  });
+  const rightDockSlotsRef = useRef<HTMLDivElement | null>(null);
+
   const [undoToast, setUndoToast] = useState<string | null>(null);
   const undoToastTimerRef = useRef<number | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -287,6 +340,17 @@ export function App() {
       // Yoksay
     }
   }, [logoBrandName, logoPrimaryHex]);
+
+  useEffect(() => {
+    try {
+      window.localStorage?.setItem(
+        'otoresim:ui:dock:v1',
+        JSON.stringify({ leftDockWidth, rightDockWidth }),
+      );
+    } catch {
+      // Yoksay
+    }
+  }, [leftDockWidth, rightDockWidth]);
 
   useEffect(() => {
     const restoredPatch = useAgentStore.getState().pendingPatch;
@@ -1643,7 +1707,9 @@ export function App() {
         });
         const items = res.layers as unknown as DecomposePreviewLayer[];
         setDecomposeLayers(items);
-        const isCanvasSplit = req.selectedItems.includes('logo_parts');
+        const isCanvasSplit =
+          req.selectedItems.includes('logo_parts') ||
+          req.selectedItems.includes('logo_vector_parts');
         const sourceLayer = isCanvasSplit ? activeDecomposeSourceLayer : null;
         const srcDataW =
           sourceLayer && typeof sourceLayer.data?.width === 'number' && sourceLayer.data.width > 0
@@ -1695,14 +1761,23 @@ export function App() {
             String(item.rgbaB64 ?? item.rgba_b64 ?? rawRec.imageB64 ?? ''),
           );
           const dataUri = rawB64 ? toPngDataUri(rawB64) : undefined;
+          const svgMarkup =
+            typeof (rawRec.svgMarkup ?? rawRec.svg_markup) === 'string'
+              ? String(rawRec.svgMarkup ?? rawRec.svg_markup)
+              : '';
+          const fillHex =
+            typeof (rawRec.fillHex ?? rawRec.fill_hex) === 'string'
+              ? String(rawRec.fillHex ?? rawRec.fill_hex)
+              : undefined;
           const fillMethod = item.fillMethod ?? item.fill_method;
           const semanticRole = item.semanticRole ?? (typeof rawRec.semanticRole === 'string' ? rawRec.semanticRole : undefined);
+          const isVectorItem = item.type === 'vector' && Boolean(svgMarkup);
 
           dispatchCommand({
             actor: 'ai_agent',
             commandId: 'layer.create',
             params: {
-              type: item.type === 'text' ? 'text' : 'raster',
+              type: isVectorItem ? 'vector' : item.type === 'text' ? 'text' : 'raster',
               name: item.label || 'Ayrıştırılmış Katman',
               semanticRole: semanticRole ?? fillMethod ?? 'decomposed',
               x: bx,
@@ -1714,8 +1789,15 @@ export function App() {
                 height: bh,
                 fillMethod,
                 bbox: [bx, by, bw, bh],
+                ...(isVectorItem
+                  ? {
+                      svgMarkup,
+                      fillHex: fillHex ?? '#E8B204',
+                      strokeHex: 'none',
+                    }
+                  : {}),
                 ...(item.type === 'text' ? { text: item.label || 'Metin', fontSize: Math.min(96, Math.max(18, Math.round(bh * 0.7))) } : {}),
-                ...(rawB64
+                ...(!isVectorItem && rawB64
                   ? {
                       imageB64: rawB64,
                       rgbaB64: rawB64,
@@ -2730,6 +2812,8 @@ export function App() {
           progressStage={progressStage}
           progressPercent={progressPercent}
           wsStatus={wsStatus}
+          panelWidth={leftDockWidth}
+          onResizeWidth={setLeftDockWidth}
           regionAskActive={regionAskActive || activeTool === 'region_ask'}
           lastError={agentError}
           draftValue={draftPrompt}
@@ -2827,97 +2911,311 @@ export function App() {
           onResetView={() => setViewport({ panX: 0, panY: 0, zoom: 1 })}
         />
 
-        <aside className="studio-right-dock" aria-label="Sağ Stüdyo Panelleri">
-          {activeDisplayDoc.mode === 'thumbnail' && (
-            <ThumbnailModePanel
-              layers={activeDisplayDoc.layers}
-              selectedLayerId={selectedLayerId}
-              onApplyTemplate={handleApplyThumbnailTemplate}
-              onSelectLayer={selectLayer}
-              onToggleLayerVisible={handleToggleVisibility}
-              onUpdateHeadline={(layerId, nextText) => {
-                handleUpdateLayer(layerId, { data: { text: nextText } });
-              }}
-              onSuggestHeadlines={() => {
-                void handleSendAgentMessage(
-                  'Video kapağı için 5 dikkat çekici Türkçe başlık öner ve öneri yaması hazırla.',
+        <aside
+          className="studio-right-dock"
+          aria-label="Sağ Stüdyo Panelleri"
+          style={{ width: rightDockWidth }}
+        >
+          <div
+            className="dock-resize-handle-x is-left-edge"
+            title="Sağ panel genişliğini sürükleyerek ayarlayın"
+            aria-label="Sağ panel genişliğini ayarla"
+            onPointerDown={(e) => {
+              e.preventDefault();
+              const startX = e.clientX;
+              const originW = rightDockWidth;
+              const handleMove = (ev: globalThis.PointerEvent) => {
+                setRightDockWidth(
+                  Math.max(280, Math.min(600, Math.round(originW - (ev.clientX - startX)))),
                 );
-              }}
-              onExportYoutubeJpg={() => {
-                void handleExportYoutubeJpg();
-              }}
-              onExportPsd={handleExportPsd}
-              onImportPsdFile={(file) => {
-                void handleImportPsdFile(file);
-              }}
-              onUploadSpeakerPhoto={(file) => {
-                void handleUploadSpeakerPhoto(file);
-              }}
-              isCuttingOutSpeaker={isCuttingOutSpeaker}
-              onUpdateBackgroundAtmosphere={handleUpdateBackgroundAtmosphere}
-            />
-          )}
-          {activeDisplayDoc.mode === 'logo' && (
-            <LogoStudioPanel
-              brandName={logoBrandName}
-              onChangeBrandName={setLogoBrandName}
-              primaryHex={logoPrimaryHex}
-              onChangePrimaryHex={setLogoPrimaryHex}
-              useAiSvg={logoUseAiSvg}
-              onChangeUseAiSvg={setLogoUseAiSvg}
-              layers={activeDisplayDoc.layers}
-              selectedLayerId={selectedLayerId}
-              onSelectLayer={selectLayer}
-              onToggleLayerVisible={handleToggleVisibility}
-              onGenerateLogo={(req) => {
-                void handleGenerateLogo(req);
-              }}
-              onTraceSketchToSvg={() => {
-                void handleTraceSketchToSvg();
-              }}
-              onApplyPalette={handleApplyLogoPalette}
-              isGenerating={logoGenerating}
-              isTracing={logoTracing}
-            />
-          )}
-          {activeDisplayDoc.mode === 'character' && (
-            <CharacterModePanel
-              layers={activeDisplayDoc.layers}
-              selectedLayerId={selectedLayerId}
-              canvasWidth={activeDisplayDoc.width}
-              canvasHeight={activeDisplayDoc.height}
-              isStitching={characterStitching}
-              isGeneratingFromPose={isGeneratingFromPose}
-              onApplyPosePreset={handleApplyCharacterPose}
-              onGenerateCharacterFromPose={(req) => {
-                void handleGenerateCharacterFromPose(req);
-              }}
-              onSelectLayer={selectLayer}
-              onToggleLayerVisible={handleToggleVisibility}
-              onUpdatePropTransform={handleUpdatePropTransform}
-              onAddPropLayer={handleAddPropLayer}
-              onStitchHandGrip={(req) => {
-                void handleStitchHandGrip(req);
-              }}
-            />
-          )}
-          <RightPropertiesPanel
-            selectedLayer={selectedLayer}
-            onUpdateLayer={handleUpdateLayer}
-            onTriggerAiRelight={(lid) => {
-              void handleTriggerAiRelight(lid);
+              };
+              const handleUp = () => {
+                window.removeEventListener('pointermove', handleMove);
+                window.removeEventListener('pointerup', handleUp);
+              };
+              window.addEventListener('pointermove', handleMove);
+              window.addEventListener('pointerup', handleUp);
             }}
-            isAiRelighting={isAiRelighting}
           />
-          <RightLayersPanel
-            layers={activeDisplayDoc.layers}
-            selectedLayerId={selectedLayerId}
-            onSelectLayer={selectLayer}
-            onToggleVisibility={handleToggleVisibility}
-            onReorderLayer={handleReorderLayer}
-            onDeleteLayer={handleDeleteLayer}
-            onAddLayer={handleAddQuickLayer}
-          />
+
+          {(() => {
+            const hasModeStudio =
+              activeDisplayDoc.mode === 'thumbnail' ||
+              activeDisplayDoc.mode === 'logo' ||
+              activeDisplayDoc.mode === 'character';
+            const modeStudioTitle =
+              activeDisplayDoc.mode === 'thumbnail'
+                ? 'Kapak Stüdyosu'
+                : activeDisplayDoc.mode === 'character'
+                  ? 'Karakter Stüdyosu'
+                  : 'Logo Stüdyosu';
+            const effectiveTab =
+              rightDockTab === 'studio' && !hasModeStudio ? 'split' : rightDockTab;
+
+            const toggleCollapsePanel = (key: string) =>
+              setCollapsedPanels((prev) => ({ ...prev, [key]: !prev[key] }));
+            const toggleDetachPanel = (key: string) =>
+              setDetachedPanels((prev) => ({ ...prev, [key]: !prev[key] }));
+            const updateFloatGeo = (key: string, nextGeo: FloatingPanelGeometry) =>
+              setFloatingGeometries((prev) => ({ ...prev, [key]: nextGeo }));
+
+            const startVerticalSplitDrag = (
+              topKey: 'studio' | 'properties',
+              bottomKey: 'properties' | 'layers',
+              startY: number,
+            ) => {
+              const containerH = rightDockSlotsRef.current?.clientHeight || 700;
+              const originTop = dockWeights[topKey];
+              const originBottom = dockWeights[bottomKey];
+              const totalPair = Math.max(0.24, originTop + originBottom);
+              const handleMove = (ev: globalThis.PointerEvent) => {
+                const deltaWeight = (ev.clientY - startY) / Math.max(260, containerH);
+                const nextTop = Math.max(0.14, Math.min(totalPair - 0.14, originTop + deltaWeight));
+                const nextBottom = totalPair - nextTop;
+                setDockWeights((prev) => ({
+                  ...prev,
+                  [topKey]: nextTop,
+                  [bottomKey]: nextBottom,
+                }));
+              };
+              const handleUp = () => {
+                window.removeEventListener('pointermove', handleMove);
+                window.removeEventListener('pointerup', handleUp);
+              };
+              window.addEventListener('pointermove', handleMove);
+              window.addEventListener('pointerup', handleUp);
+            };
+
+            const showStudio =
+              hasModeStudio &&
+              (detachedPanels.studio || effectiveTab === 'split' || effectiveTab === 'studio');
+            const showProps =
+              detachedPanels.properties || effectiveTab === 'split' || effectiveTab === 'properties';
+            const showLayers =
+              detachedPanels.layers || effectiveTab === 'split' || effectiveTab === 'layers';
+
+            const dockedStudioVisible = showStudio && !detachedPanels.studio;
+            const dockedPropsVisible = showProps && !detachedPanels.properties;
+            const dockedLayersVisible = showLayers && !detachedPanels.layers;
+
+            const modeStudioNode =
+              activeDisplayDoc.mode === 'thumbnail' ? (
+                <ThumbnailModePanel
+                  layers={activeDisplayDoc.layers}
+                  selectedLayerId={selectedLayerId}
+                  onApplyTemplate={handleApplyThumbnailTemplate}
+                  onSelectLayer={selectLayer}
+                  onToggleLayerVisible={handleToggleVisibility}
+                  onUpdateHeadline={(layerId, nextText) => {
+                    handleUpdateLayer(layerId, { data: { text: nextText } });
+                  }}
+                  onSuggestHeadlines={() => {
+                    void handleSendAgentMessage(
+                      'Video kapağı için 5 dikkat çekici Türkçe başlık öner ve öneri yaması hazırla.',
+                    );
+                  }}
+                  onExportYoutubeJpg={() => {
+                    void handleExportYoutubeJpg();
+                  }}
+                  onExportPsd={handleExportPsd}
+                  onImportPsdFile={(file) => {
+                    void handleImportPsdFile(file);
+                  }}
+                  onUploadSpeakerPhoto={(file) => {
+                    void handleUploadSpeakerPhoto(file);
+                  }}
+                  isCuttingOutSpeaker={isCuttingOutSpeaker}
+                  onUpdateBackgroundAtmosphere={handleUpdateBackgroundAtmosphere}
+                />
+              ) : activeDisplayDoc.mode === 'logo' ? (
+                <LogoStudioPanel
+                  brandName={logoBrandName}
+                  onChangeBrandName={setLogoBrandName}
+                  primaryHex={logoPrimaryHex}
+                  onChangePrimaryHex={setLogoPrimaryHex}
+                  useAiSvg={logoUseAiSvg}
+                  onChangeUseAiSvg={setLogoUseAiSvg}
+                  layers={activeDisplayDoc.layers}
+                  selectedLayerId={selectedLayerId}
+                  onSelectLayer={selectLayer}
+                  onToggleLayerVisible={handleToggleVisibility}
+                  onGenerateLogo={(req) => {
+                    void handleGenerateLogo(req);
+                  }}
+                  onTraceSketchToSvg={() => {
+                    void handleTraceSketchToSvg();
+                  }}
+                  onApplyPalette={handleApplyLogoPalette}
+                  isGenerating={logoGenerating}
+                  isTracing={logoTracing}
+                />
+              ) : activeDisplayDoc.mode === 'character' ? (
+                <CharacterModePanel
+                  layers={activeDisplayDoc.layers}
+                  selectedLayerId={selectedLayerId}
+                  canvasWidth={activeDisplayDoc.width}
+                  canvasHeight={activeDisplayDoc.height}
+                  isStitching={characterStitching}
+                  isGeneratingFromPose={isGeneratingFromPose}
+                  onApplyPosePreset={handleApplyCharacterPose}
+                  onGenerateCharacterFromPose={(req) => {
+                    void handleGenerateCharacterFromPose(req);
+                  }}
+                  onSelectLayer={selectLayer}
+                  onToggleLayerVisible={handleToggleVisibility}
+                  onUpdatePropTransform={handleUpdatePropTransform}
+                  onAddPropLayer={handleAddPropLayer}
+                  onStitchHandGrip={(req) => {
+                    void handleStitchHandGrip(req);
+                  }}
+                />
+              ) : null;
+
+            return (
+              <>
+                <div className="right-dock-tabs" role="tablist" aria-label="Sağ Panel Görünümü">
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={effectiveTab === 'split'}
+                    className={`right-dock-tab-btn ${effectiveTab === 'split' ? 'is-active' : ''}`}
+                    onClick={() => setRightDockTab('split')}
+                  >
+                    Bölünmüş
+                  </button>
+                  {hasModeStudio && (
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={effectiveTab === 'studio'}
+                      className={`right-dock-tab-btn ${effectiveTab === 'studio' ? 'is-active' : ''}`}
+                      onClick={() => setRightDockTab('studio')}
+                    >
+                      Stüdyo
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={effectiveTab === 'properties'}
+                    className={`right-dock-tab-btn ${effectiveTab === 'properties' ? 'is-active' : ''}`}
+                    onClick={() => setRightDockTab('properties')}
+                  >
+                    Özellikler
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={effectiveTab === 'layers'}
+                    className={`right-dock-tab-btn ${effectiveTab === 'layers' ? 'is-active' : ''}`}
+                    onClick={() => setRightDockTab('layers')}
+                  >
+                    Katmanlar · {activeDisplayDoc.layers.length}
+                  </button>
+                </div>
+
+                <div className="right-dock-slots-area" ref={rightDockSlotsRef}>
+                  {showStudio && modeStudioNode && (
+                    <DockablePanelSlot
+                      panelId="studio"
+                      title={modeStudioTitle}
+                      isCollapsed={Boolean(collapsedPanels.studio)}
+                      isDetached={Boolean(detachedPanels.studio)}
+                      floatingGeometry={floatingGeometries.studio}
+                      dockFlexGrow={effectiveTab === 'studio' ? 1 : dockWeights.studio}
+                      onToggleCollapse={() => toggleCollapsePanel('studio')}
+                      onToggleDetach={() => toggleDetachPanel('studio')}
+                      onUpdateFloatingGeometry={(geo) => updateFloatGeo('studio', geo)}
+                    >
+                      {modeStudioNode}
+                    </DockablePanelSlot>
+                  )}
+
+                  {dockedStudioVisible && (dockedPropsVisible || dockedLayersVisible) && (
+                    <div
+                      className="dock-resize-handle-y"
+                      title="Panel yüksekliğini sürükleyerek ayarlayın"
+                      onPointerDown={(e) => {
+                        e.preventDefault();
+                        startVerticalSplitDrag(
+                          'studio',
+                          dockedPropsVisible ? 'properties' : 'layers',
+                          e.clientY,
+                        );
+                      }}
+                    />
+                  )}
+
+                  {showProps && (
+                    <DockablePanelSlot
+                      panelId="properties"
+                      title="Özellikler"
+                      badgeText={selectedLayer?.name}
+                      isCollapsed={Boolean(collapsedPanels.properties)}
+                      isDetached={Boolean(detachedPanels.properties)}
+                      floatingGeometry={floatingGeometries.properties}
+                      dockFlexGrow={effectiveTab === 'properties' ? 1 : dockWeights.properties}
+                      onToggleCollapse={() => toggleCollapsePanel('properties')}
+                      onToggleDetach={() => toggleDetachPanel('properties')}
+                      onUpdateFloatingGeometry={(geo) => updateFloatGeo('properties', geo)}
+                    >
+                      <RightPropertiesPanel
+                        selectedLayer={selectedLayer}
+                        onUpdateLayer={handleUpdateLayer}
+                        onTriggerAiRelight={(lid) => {
+                          void handleTriggerAiRelight(lid);
+                        }}
+                        isAiRelighting={isAiRelighting}
+                      />
+                    </DockablePanelSlot>
+                  )}
+
+                  {dockedPropsVisible && dockedLayersVisible && (
+                    <div
+                      className="dock-resize-handle-y"
+                      title="Özellikler ve Katmanlar yüksekliğini sürükleyerek ayarlayın"
+                      onPointerDown={(e) => {
+                        e.preventDefault();
+                        startVerticalSplitDrag('properties', 'layers', e.clientY);
+                      }}
+                    />
+                  )}
+
+                  {showLayers && (
+                    <DockablePanelSlot
+                      panelId="layers"
+                      title="Katmanlar"
+                      badgeText={String(activeDisplayDoc.layers.length)}
+                      isCollapsed={Boolean(collapsedPanels.layers)}
+                      isDetached={Boolean(detachedPanels.layers)}
+                      floatingGeometry={floatingGeometries.layers}
+                      dockFlexGrow={effectiveTab === 'layers' ? 1 : dockWeights.layers}
+                      onToggleCollapse={() => toggleCollapsePanel('layers')}
+                      onToggleDetach={() => toggleDetachPanel('layers')}
+                      onUpdateFloatingGeometry={(geo) => updateFloatGeo('layers', geo)}
+                    >
+                      <RightLayersPanel
+                        layers={activeDisplayDoc.layers}
+                        selectedLayerId={selectedLayerId}
+                        onSelectLayer={selectLayer}
+                        onToggleVisibility={handleToggleVisibility}
+                        onReorderLayer={handleReorderLayer}
+                        onDeleteLayer={handleDeleteLayer}
+                        onAddLayer={handleAddQuickLayer}
+                      />
+                    </DockablePanelSlot>
+                  )}
+
+                  {!dockedStudioVisible && !dockedPropsVisible && !dockedLayersVisible && (
+                    <div className="empty-state" style={{ marginTop: 24 }}>
+                      Tüm paneller yüzer pencere olarak ayrıldı. Panel üzerindeki{' '}
+                      <strong>Sabitle</strong> düğmesiyle buraya geri alabilirsiniz.
+                    </div>
+                  )}
+                </div>
+              </>
+            );
+          })()}
         </aside>
       </div>
 

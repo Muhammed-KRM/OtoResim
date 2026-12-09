@@ -1,7 +1,12 @@
 import { useEffect, useRef, useState, type ChangeEvent, type ClipboardEvent } from 'react';
 import { CheckCircle2, ImagePlus, Layers, Loader2, Sparkles, Trash2, Upload, X } from 'lucide-react';
 
-export type DecomposeCandidateLabel = 'text' | 'foreground_object' | 'background' | 'logo_parts';
+export type DecomposeCandidateLabel =
+  | 'text'
+  | 'foreground_object'
+  | 'background'
+  | 'logo_parts'
+  | 'logo_vector_parts';
 
 export interface DecomposePreviewLayer {
   id?: string;
@@ -12,6 +17,10 @@ export interface DecomposePreviewLayer {
   fill_method?: string;
   rgbaB64?: string;
   rgba_b64?: string;
+  svgMarkup?: string;
+  svg_markup?: string;
+  fillHex?: string;
+  fill_hex?: string;
   bbox?: readonly [number, number, number, number];
   originalPixelPreserved?: boolean;
   original_pixel_preserved?: boolean;
@@ -42,9 +51,16 @@ interface CandidateOption {
 
 export const DECOMPOSE_CANDIDATE_OPTIONS: readonly CandidateOption[] = [
   {
+    id: 'logo_vector_parts',
+    title: 'Vektörel Parçalara Ayır (SVG — Çerçeve, Göz, Kenar, Ayak Ayrı Vektör)',
+    description:
+      'Her kapalı bölgeyi ve renk yüzeyini sonsuz ölçeklenebilir, rengi değiştirilebilir ayrı SVG vektör katmanına dönüştürür (düz kesik veya siyah boşluk bırakmaz)',
+  },
+  {
     id: 'logo_parts',
-    title: 'Logo Parça & Renk Katmanları (Önerilen)',
-    description: 'Mevcut logoyu piksellerini bozmadan Üst Figür, Alt Kaide ve Kahverengi/Koyu Detaylar olarak ayırır',
+    title: 'Detaylı Piksel Parçalarına Ayır (Kontur & Yüzey Bölgeleme)',
+    description:
+      'Orijinal dokuyu koruyarak dış çerçeve, göz, figür, masa kenarları, ayaklar ve tam dolu arka plakayı ayrı katmanlara ayırır',
   },
   {
     id: 'text',
@@ -99,6 +115,7 @@ export function LayerDecomposeModal({
   const [pasteInput, setPasteInput] = useState<string>('');
   const [localError, setLocalError] = useState<string | null>(null);
   const [selectedLabels, setSelectedLabels] = useState<Record<DecomposeCandidateLabel, boolean>>({
+    logo_vector_parts: false,
     logo_parts: defaultLogoPartsMode,
     text: !defaultLogoPartsMode,
     foreground_object: !defaultLogoPartsMode,
@@ -118,6 +135,7 @@ export function LayerDecomposeModal({
     if (!isOpen) return;
     if (defaultLogoPartsMode && initialImagePngB64) {
       setSelectedLabels({
+        logo_vector_parts: false,
         logo_parts: true,
         text: false,
         foreground_object: false,
@@ -155,6 +173,7 @@ export function LayerDecomposeModal({
           setImagePngB64(cleaned);
           setFileName(file.name || 'yapıştırılan-görsel.png');
           setSelectedLabels({
+            logo_vector_parts: false,
             logo_parts: false,
             text: true,
             foreground_object: true,
@@ -198,6 +217,7 @@ export function LayerDecomposeModal({
         setImagePngB64(cleaned);
         setFileName('pano-görseli.png');
         setSelectedLabels({
+          logo_vector_parts: false,
           logo_parts: false,
           text: true,
           foreground_object: true,
@@ -217,6 +237,7 @@ export function LayerDecomposeModal({
     setImagePngB64(cleaned);
     setFileName('yapıştırılan-görsel.png');
     setSelectedLabels({
+      logo_vector_parts: false,
       logo_parts: false,
       text: true,
       foreground_object: true,
@@ -227,10 +248,19 @@ export function LayerDecomposeModal({
   };
 
   const toggleLabel = (label: DecomposeCandidateLabel) => {
-    setSelectedLabels((prev) => ({
-      ...prev,
-      [label]: !prev[label],
-    }));
+    setSelectedLabels((prev) => {
+      const nextVal = !prev[label];
+      const next = {
+        ...prev,
+        [label]: nextVal,
+      };
+      if (nextVal && label === 'logo_vector_parts') {
+        next.logo_parts = false;
+      } else if (nextVal && label === 'logo_parts') {
+        next.logo_vector_parts = false;
+      }
+      return next;
+    });
   };
 
   const handleDecomposeClick = () => {

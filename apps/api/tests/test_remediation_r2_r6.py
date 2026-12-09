@@ -952,3 +952,86 @@ async def test_surgical_revision_passes_existing_subject_as_input_image_and_pres
     assert not any(c["commandId"] == "text.create" for c in cmds)
     created_parts = [c for c in cmds if c["commandId"] == "layer.create"]
     assert len(created_parts) >= 2
+
+
+def _make_chameleon_hexagon_logo_rgba() -> np.ndarray:
+    """Dis altigen halka, ic rozet plakasi, goz, masa ve 3B kenarlardan olusan test logosu."""
+    rgba = np.zeros((240, 240, 4), dtype=np.uint8)
+    # 1. Dis altigen altin cerceve (arka planla ayrilmasi icin aradaki bosluk transparan)
+    outer_pts = np.array(
+        [[120, 10], [220, 65], [220, 175], [120, 230], [20, 175], [20, 65]],
+        dtype=np.int32,
+    )
+    cv2.polylines(rgba, [outer_pts], True, (240, 184, 24, 255), thickness=10)
+
+    # 2. Ic koyu kahverengi altigen rozet plakasi (#24160D)
+    inner_pts = np.array(
+        [[120, 34], [198, 76], [198, 164], [120, 206], [42, 164], [42, 76]],
+        dtype=np.int32,
+    )
+    cv2.fillPoly(rgba, [inner_pts], (36, 22, 13, 255))
+
+    # 3. Bukalemun ust govde (#F0B818) + koyu halka icinde ayrik goz (#F5C418)
+    cv2.rectangle(rgba, (75, 58), (165, 102), (240, 184, 24, 255), thickness=-1)
+    cv2.circle(rgba, (148, 78), 11, (20, 12, 8, 255), thickness=-1)
+    cv2.circle(rgba, (148, 78), 7, (245, 196, 24, 255), thickness=-1)
+
+    # 4. Bukalemun-masa arasi koyu kontur bariyeri (#1A100A)
+    cv2.rectangle(rgba, (68, 103), (172, 110), (26, 16, 10, 255), thickness=-1)
+
+    # 5. Masa ust tabla (altin) + sol & sag kahverengi 3B kenarlar (#7A4B22)
+    cv2.rectangle(rgba, (68, 111), (172, 132), (240, 184, 24, 255), thickness=-1)
+    cv2.rectangle(rgba, (56, 116), (67, 146), (122, 75, 34, 255), thickness=-1)
+    cv2.rectangle(rgba, (173, 116), (184, 146), (122, 75, 34, 255), thickness=-1)
+
+    # 6. M ayak alt kisim (kehribar-altin) koyu cizgiyle ayrili
+    cv2.rectangle(rgba, (76, 138), (104, 188), (218, 158, 12, 255), thickness=-1)
+    cv2.rectangle(rgba, (136, 138), (164, 188), (218, 158, 12, 255), thickness=-1)
+    return rgba
+
+
+def test_split_graphic_anatomical_facets_and_hole_free_backing() -> None:
+    from api.vision.layer_decomposer import split_graphic_into_sublayers
+
+    rgba = _make_chameleon_hexagon_logo_rgba()
+    parts = split_graphic_into_sublayers(rgba, base_name="Masabaşı")
+
+    # Duz kesik olmadan dis cerceve, ic zemin, goz, kahverengi kenarlar ve govde/ayaklar ayrilmali
+    assert len(parts) >= 6
+
+    outer = next((p for p in parts if p.get("semanticRole") == "outer_frame"), None)
+    assert outer is not None
+    # Dis altigen cerceve tek parca halinde ustten alta uzanmali (yatay kesik olmamali)
+    assert outer["bbox"][3] >= 200
+
+    backing = next((p for p in parts if p.get("semanticRole") == "backing_plate"), None)
+    assert backing is not None
+    override = backing.get("override_rgba")
+    assert isinstance(override, np.ndarray)
+    # Ic altigen rozet plakasinin tam ortasinda siyah delik bulunmamali (opak kahverengi dolgu)
+    assert int(override[95, 120, 3]) == 255
+    assert int(override[95, 120, 0]) > 20
+
+    eyes = [p for p in parts if p.get("semanticRole") == "eye_detail"]
+    bevels = [p for p in parts if p.get("semanticRole") == "bevel_side"]
+    assert len(eyes) >= 1
+    assert len(bevels) >= 2
+
+
+@pytest.mark.asyncio
+async def test_decompose_logo_vector_parts_returns_svg_layers() -> None:
+    from api.vision.layer_decomposer import LayerDecomposer
+
+    rgba = _make_chameleon_hexagon_logo_rgba()
+    decomposer = LayerDecomposer()
+    result = await decomposer.decompose_image(rgba, selected_items=["logo_vector_parts"])
+    layers = result["layers"]
+    assert len(layers) >= 6
+    assert all(layer["type"] == "vector" for layer in layers)
+    for layer in layers:
+        svg = layer.get("svgMarkup", "")
+        assert "<svg" in svg
+        assert 'fill-rule="evenodd"' in svg
+        assert 'd="M ' in svg
+        fill_hex = str(layer.get("fillHex", ""))
+        assert fill_hex.startswith("#") and len(fill_hex) == 7

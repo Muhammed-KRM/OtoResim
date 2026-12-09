@@ -1351,10 +1351,17 @@ class DesignDirectorOrchestrator:
                     decomp_cmds: list[dict[str, Any]] = []
                     for part in sub_parts:
                         bx, by, bw, bh = part["bbox"]
-                        pmask = part["mask"]
-                        crop_mask = pmask[by : by + bh, bx : bx + bw]
-                        crop_rgba = np.zeros((bh, bw, 4), dtype=np.uint8)
-                        crop_rgba[crop_mask] = subj_rgba[by : by + bh, bx : bx + bw][crop_mask]
+                        override_rgba = part.get("override_rgba")
+                        if (
+                            isinstance(override_rgba, np.ndarray)
+                            and override_rgba.shape[:2] == subj_rgba.shape[:2]
+                        ):
+                            crop_rgba = override_rgba[by : by + bh, bx : bx + bw].copy()
+                        else:
+                            pmask = part["mask"]
+                            crop_mask = pmask[by : by + bh, bx : bx + bw]
+                            crop_rgba = np.zeros((bh, bw, 4), dtype=np.uint8)
+                            crop_rgba[crop_mask] = subj_rgba[by : by + bh, bx : bx + bw][crop_mask]
                         crop_b64 = encode_rgba_to_png_b64(crop_rgba)
                         out_w = max(8, int(round(bw * sx)))
                         out_h = max(8, int(round(bh * sy)))
@@ -1613,12 +1620,19 @@ class DesignDirectorOrchestrator:
                     if len(sub_parts) > 1:
                         for part in sub_parts:
                             bx, by, bw, bh = part["bbox"]
-                            pmask = part["mask"]
-                            crop_mask = pmask[by : by + bh, bx : bx + bw]
-                            crop_rgba = np.zeros((bh, bw, 4), dtype=np.uint8)
-                            crop_rgba[crop_mask] = subject_rgba[by : by + bh, bx : bx + bw][
-                                crop_mask
-                            ]
+                            override_rgba = part.get("override_rgba")
+                            if (
+                                isinstance(override_rgba, np.ndarray)
+                                and override_rgba.shape[:2] == subject_rgba.shape[:2]
+                            ):
+                                crop_rgba = override_rgba[by : by + bh, bx : bx + bw].copy()
+                            else:
+                                pmask = part["mask"]
+                                crop_mask = pmask[by : by + bh, bx : bx + bw]
+                                crop_rgba = np.zeros((bh, bw, 4), dtype=np.uint8)
+                                crop_rgba[crop_mask] = subject_rgba[by : by + bh, bx : bx + bw][
+                                    crop_mask
+                                ]
                             crop_b64 = encode_rgba_to_png_b64(crop_rgba)
                             out_w = max(8, int(round(bw * scale)))
                             out_h = max(8, int(round(bh * scale)))

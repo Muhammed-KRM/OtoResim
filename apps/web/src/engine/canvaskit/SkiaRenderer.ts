@@ -198,8 +198,25 @@ function resolveLayerFillHex(layer: LayerNode): string {
 interface ParsedSvgPathSpec {
   d: string;
   fill?: string;
+  fillRule?: 'evenodd';
   stroke?: string;
   strokeWidth?: number;
+}
+
+function extractSvgViewBoxSize(data: Record<string, unknown>): { width: number; height: number } | null {
+  const markup = typeof data.svgMarkup === 'string' ? data.svgMarkup : '';
+  if (!markup) return null;
+  const vbMatch = markup.match(/\bviewBox\s*=\s*["']([^"']+)["']/i);
+  if (!vbMatch) return null;
+  const nums = vbMatch[1]
+    .trim()
+    .split(/[\s,]+/)
+    .map(Number)
+    .filter(Number.isFinite);
+  if (nums.length >= 4 && nums[2] > 0 && nums[3] > 0) {
+    return { width: nums[2], height: nums[3] };
+  }
+  return null;
 }
 
 function extractAttr(tag: string, name: string): string | undefined {
@@ -234,6 +251,7 @@ function extractSvgPathSpecs(data: Record<string, unknown>): ParsedSvgPathSpec[]
       specs.push({
         d,
         fill: extractAttr(tag, 'fill'),
+        fillRule: extractAttr(tag, 'fill-rule') === 'evenodd' ? 'evenodd' : undefined,
         stroke: extractAttr(tag, 'stroke'),
         strokeWidth: Number.isFinite(sw) && sw > 0 ? sw : undefined,
       });
@@ -273,6 +291,7 @@ function extractSvgPathSpecs(data: Record<string, unknown>): ParsedSvgPathSpec[]
       specs.push({
         d,
         fill: extractAttr(tag, 'fill'),
+        fillRule: extractAttr(tag, 'fill-rule') === 'evenodd' ? 'evenodd' : undefined,
         stroke: extractAttr(tag, 'stroke'),
         strokeWidth: Number.isFinite(sw) && sw > 0 ? sw : undefined,
       });
@@ -291,6 +310,7 @@ function extractSvgPathSpecs(data: Record<string, unknown>): ParsedSvgPathSpec[]
       specs.push({
         d,
         fill: extractAttr(tag, 'fill'),
+        fillRule: extractAttr(tag, 'fill-rule') === 'evenodd' ? 'evenodd' : undefined,
         stroke: extractAttr(tag, 'stroke'),
         strokeWidth: Number.isFinite(sw) && sw > 0 ? sw : undefined,
       });
@@ -981,10 +1001,23 @@ export class SkiaRenderer {
         }
 
         const svgSpecs = extractSvgPathSpecs(data);
+        const vbSize = extractSvgViewBoxSize(data);
+        const targetW = typeof data.width === 'number' && data.width > 0 ? data.width : null;
+        const targetH = typeof data.height === 'number' && data.height > 0 ? data.height : null;
+        const svgSx = vbSize && targetW ? targetW / vbSize.width : 1;
+        const svgSy = vbSize && targetH ? targetH / vbSize.height : 1;
+        const needsSvgScale = Math.abs(svgSx - 1) > 0.002 || Math.abs(svgSy - 1) > 0.002;
+        if (needsSvgScale) {
+          canvas.save?.();
+          canvas.scale?.(svgSx, svgSy);
+        }
         for (const spec of svgSpecs) {
           const skPath = ck.Path?.MakeFromSVGString ? ck.Path.MakeFromSVGString(spec.d) : null;
           if (!skPath) continue;
           disposables.push(skPath);
+          if (spec.fillRule === 'evenodd' && ck.FillType?.EvenOdd !== undefined) {
+            skPath.setFillType?.(ck.FillType.EvenOdd);
+          }
 
           const resolvedFill = spec.fill ?? (typeof data.fillHex === 'string' ? data.fillHex : undefined);
           if (resolvedFill !== 'none') {
@@ -1011,6 +1044,9 @@ export class SkiaRenderer {
             const strokePaint = createSkiaStrokePaint(ck, strokeColor, strokeWidth, opacity, disposables);
             canvas.drawPath?.(skPath, strokePaint);
           }
+        }
+        if (needsSvgScale) {
+          canvas.restore?.();
         }
         break;
       }
@@ -1546,6 +1582,16 @@ export class SkiaRenderer {
         }
       } else if (typeof Path2D !== 'undefined') {
         const svgSpecs = extractSvgPathSpecs(data);
+        const vbSize = extractSvgViewBoxSize(data);
+        const targetW = typeof data.width === 'number' && data.width > 0 ? data.width : null;
+        const targetH = typeof data.height === 'number' && data.height > 0 ? data.height : null;
+        const svgSx = vbSize && targetW ? targetW / vbSize.width : 1;
+        const svgSy = vbSize && targetH ? targetH / vbSize.height : 1;
+        const needsSvgScale = Math.abs(svgSx - 1) > 0.002 || Math.abs(svgSy - 1) > 0.002;
+        if (needsSvgScale) {
+          ctx.save();
+          ctx.scale(svgSx, svgSy);
+        }
         for (const spec of svgSpecs) {
           const path2d = new Path2D(spec.d);
           const resolvedFill = spec.fill ?? (typeof data.fillHex === 'string' ? data.fillHex : undefined);
@@ -1553,7 +1599,11 @@ export class SkiaRenderer {
             if (resolvedFill && resolvedFill.startsWith('#')) {
               ctx.fillStyle = resolvedFill;
             }
-            ctx.fill(path2d);
+            if (spec.fillRule === 'evenodd') {
+              ctx.fill(path2d, 'evenodd');
+            } else {
+              ctx.fill(path2d);
+            }
           }
           const strokeColor =
             (spec.stroke && spec.stroke !== 'none' ? spec.stroke : undefined) ??
@@ -1564,6 +1614,9 @@ export class SkiaRenderer {
             ctx.lineWidth = spec.strokeWidth ?? layer.styles?.stroke?.width ?? 2;
             ctx.stroke(path2d);
           }
+        }
+        if (needsSvgScale) {
+          ctx.restore();
         }
       }
     } else if (layer.type === 'text') {
