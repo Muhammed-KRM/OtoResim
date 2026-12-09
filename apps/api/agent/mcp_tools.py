@@ -455,11 +455,57 @@ def validate_tool_call(command_id: str, params: dict[str, Any]) -> tuple[bool, s
     return True, None
 
 
+def _is_background_layer_command(
+    cmd: dict[str, Any],
+    canvas_width: int,
+    canvas_height: int,
+) -> bool:
+    """Arka plan veya tuvalin >=%85'ini kaplayan dolgu katmanlarini tespit eder."""
+    command_id = str(cmd.get("commandId") or "")
+    if command_id != "layer.create":
+        return False
+    params = cmd.get("params")
+    if not isinstance(params, dict):
+        return False
+
+    role = str(params.get("semanticRole") or "").strip().lower()
+    if role in ("background", "backdrop"):
+        return True
+
+    name = str(params.get("name") or "").strip().lower()
+    if any(token in name for token in ("background", "backdrop", "arka plan", "arkaplan", "zemin")):
+        return True
+
+    data = params.get("data") if isinstance(params.get("data"), dict) else {}
+    width = float(params.get("width") or data.get("width") or 0)
+    height = float(params.get("height") or data.get("height") or 0)
+    canvas_area = max(1, canvas_width * canvas_height)
+    return width > 0 and height > 0 and (width * height) >= (0.85 * canvas_area)
+
+
+def _enforce_background_z_order(
+    commands: list[dict[str, Any]],
+    canvas_width: int,
+    canvas_height: int,
+) -> list[dict[str, Any]]:
+    """Arka plan katman komutlarini listenin basina alir (en alta yerlesmesini saglar)."""
+    bg_cmds: list[dict[str, Any]] = []
+    fg_cmds: list[dict[str, Any]] = []
+    for cmd in commands:
+        if _is_background_layer_command(cmd, canvas_width, canvas_height):
+            bg_cmds.append(cmd)
+        else:
+            fg_cmds.append(cmd)
+    return [*bg_cmds, *fg_cmds]
+
+
 def build_ghost_patch(
     commands: list[dict[str, Any]],
     summary: str,
     rationale: str,
     patch_id: str | None = None,
+    canvas_width: int = 1920,
+    canvas_height: int = 1080,
 ) -> dict[str, Any]:
     """Dogrulanmis komut listesinden GhostPatch sozlugu uretir."""
     if not isinstance(commands, list):
@@ -492,11 +538,17 @@ def build_ghost_patch(
             }
         )
 
+    ordered_commands = _enforce_background_z_order(
+        normalized_commands,
+        canvas_width=max(1, int(canvas_width)),
+        canvas_height=max(1, int(canvas_height)),
+    )
+
     return {
         "patchId": patch_id or str(uuid4()),
         "summary": summary.strip() or "AI tasarim yamasi",
         "rationale": rationale.strip() or "Sahne duzeni ve gorsel denge iyilestirmesi.",
-        "commands": normalized_commands,
+        "commands": ordered_commands,
         "status": "pending",
     }
 

@@ -148,4 +148,43 @@ describe('OtoResim Faz 2 Director UI & Q Region Ask (T15)', () => {
     expect(layer?.data?.text).toBe('YENİ BAŞLIK');
     expect(layer?.data?.fontSize).toBe(88);
   });
+
+  it('aborts pending AI chat on Durdur click and restores prompt text', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string, init?: RequestInit) => {
+        if (String(url).includes('/agent/chat')) {
+          return new Promise((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () => {
+              reject(new DOMException('The operation was aborted', 'AbortError'));
+            });
+          });
+        }
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => ({ status: 'ok', database: 'postgresql', dbConnected: true, proxyReachable: true }),
+        });
+      }),
+    );
+
+    render(<App />);
+
+    const directorPanel = screen.getByLabelText('AI Yönetmen Paneli');
+    const promptInput = within(directorPanel).getByLabelText('AI Yönetmen istemi') as HTMLTextAreaElement;
+    const text = 'Masabaşı Kulübü için altın sarısı #E8B204 logo fikri';
+    fireEvent.change(promptInput, { target: { value: text } });
+    fireEvent.click(within(directorPanel).getByRole('button', { name: /Gönder/i }));
+
+    await waitFor(() => {
+      expect(within(directorPanel).getByRole('button', { name: /İsteği durdur/i })).toBeInTheDocument();
+    });
+
+    fireEvent.click(within(directorPanel).getByRole('button', { name: /İsteği durdur/i }));
+
+    await waitFor(() => {
+      expect(promptInput.value).toBe(text);
+    });
+    expect(useAgentStore.getState().messages).toHaveLength(0);
+  });
 });

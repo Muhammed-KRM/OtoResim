@@ -519,3 +519,80 @@ def test_ws_session_chat_snapshot_verification_and_ping(
             msg6 = ws.receive_json()
             assert msg6["type"] == "chat_result"
             assert msg6["executedVerification"] is True
+
+
+def test_build_ghost_patch_moves_background_to_bottom():
+    patch = build_ghost_patch(
+        [
+            {
+                "commandId": "text.create",
+                "params": {"text": "MASABASI", "x": 400, "y": 400, "fontSize": 64},
+            },
+            {
+                "commandId": "layer.create",
+                "params": {
+                    "name": "Arka Plan",
+                    "type": "shape",
+                    "semanticRole": "background",
+                    "data": {"width": 1920, "height": 1080, "fill": "#E8B204"},
+                },
+            },
+        ],
+        summary="Logo taslagi",
+        rationale="Z-order testi",
+        canvas_width=1920,
+        canvas_height=1080,
+    )
+    assert patch["commands"][0]["commandId"] == "layer.create"
+    assert patch["commands"][1]["commandId"] == "text.create"
+
+
+@pytest.mark.asyncio
+async def test_orchestrator_advice_discovery_skips_tools_and_returns_options():
+    captured_tools_args: list[Any] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content.decode("utf-8"))
+        model = payload.get("model", "")
+        if "lite" in model:
+            return httpx.Response(
+                200,
+                json={
+                    "choices": [
+                        {
+                            "message": {
+                                "role": "assistant",
+                                "content": '{"intent": "advice_discover", "complexity": "routine"}',
+                            }
+                        }
+                    ]
+                },
+            )
+        captured_tools_args.append(payload.get("tools"))
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "message": {
+                            "role": "assistant",
+                            "content": (
+                                "1) Koyu zemin uzerine altin sarisi minimalist logo "
+                                "deneyebilirsiniz.\n2) Zar veya kalkan simgesi ister misiniz?"
+                            ),
+                        }
+                    }
+                ]
+            },
+        )
+
+    proxy = AntigravityProxyClient(transport=httpx.MockTransport(handler))
+    orchestrator = DesignDirectorOrchestrator(proxy_client=proxy, log_repo=None)
+    result = await orchestrator.run_turn(
+        project_id="proj-discover",
+        message="Minimal bir logo icin nasil bir tasarim yapabilirim?",
+        scene_json={"layers": []},
+    )
+    assert result["ghostPatch"] is None
+    assert len(result["clarificationOptions"]) >= 2
+    assert captured_tools_args == [None]

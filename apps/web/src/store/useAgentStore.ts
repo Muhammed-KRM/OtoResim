@@ -5,6 +5,11 @@ import type { WsStatus } from '../services/wsClient.js';
 
 export type AgentChatRole = 'user' | 'assistant' | 'system';
 
+export interface ClarificationOption {
+  label: string;
+  promptText: string;
+}
+
 export interface AgentChatMessage {
   id: string;
   role: AgentChatRole;
@@ -12,6 +17,7 @@ export interface AgentChatMessage {
   modelUsed?: string;
   timestamp: string;
   ghostPatchId?: string;
+  clarificationOptions?: ClarificationOption[];
 }
 
 export type PendingPatchStatus = 'pending' | 'accepted' | 'rejected';
@@ -49,8 +55,11 @@ export interface AgentStoreState {
   progressPercent: number;
   wsStatus: WsStatus;
   lastError: string | null;
+  draftPrompt: string;
 
   addMessage: (message: NewAgentChatMessage) => AgentChatMessage;
+  removeMessage: (id: string) => void;
+  setDraftPrompt: (text: string) => void;
   setPendingPatch: (patch: PendingGhostPatchView | null) => void;
   clearPendingPatch: () => void;
   setQaResult: (result: RegionQaResult | null) => void;
@@ -84,6 +93,7 @@ const INITIAL_AGENT_STATE = {
   progressPercent: 0,
   wsStatus: 'disconnected' as WsStatus,
   lastError: null as string | null,
+  draftPrompt: '',
 };
 
 export const useAgentStore = create<AgentStoreState>()((set) => ({
@@ -97,11 +107,24 @@ export const useAgentStore = create<AgentStoreState>()((set) => ({
       timestamp: incoming.timestamp ?? new Date().toISOString(),
       ...(incoming.modelUsed !== undefined ? { modelUsed: incoming.modelUsed } : {}),
       ...(incoming.ghostPatchId !== undefined ? { ghostPatchId: incoming.ghostPatchId } : {}),
+      ...(incoming.clarificationOptions !== undefined
+        ? { clarificationOptions: incoming.clarificationOptions }
+        : {}),
     };
     set((state) => ({
       messages: [...state.messages, created],
     }));
     return created;
+  },
+
+  removeMessage: (id) => {
+    set((state) => ({
+      messages: state.messages.filter((m) => m.id !== id),
+    }));
+  },
+
+  setDraftPrompt: (text) => {
+    set({ draftPrompt: text });
   },
 
   setPendingPatch: (patch) => {

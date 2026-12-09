@@ -67,6 +67,7 @@ class AgentChatResponse(BaseModel):
 
     reply: str
     ghostPatch: dict[str, Any] | None = None
+    clarificationOptions: list[dict[str, str]] = Field(default_factory=list)
     executedVerification: bool = False
     modelUsed: str
     correlationId: str

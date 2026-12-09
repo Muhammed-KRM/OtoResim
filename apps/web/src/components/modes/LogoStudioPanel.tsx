@@ -416,6 +416,7 @@ export function LogoStudioPanel({
   const [internalFrameStyle, setInternalFrameStyle] = useState<string>(fallbackCard.frameStyle);
   const [internalLineStyle, setInternalLineStyle] = useState<string>(fallbackCard.lineStyle);
   const [internalPrimaryHex, setInternalPrimaryHex] = useState<string>(fallbackCard.primaryHex);
+  const [colorRoleMode, setColorRoleMode] = useState<'background' | 'accent'>('background');
 
   const activeStyle = selectedStyle ?? internalStyle;
   const activeColorRule = selectedColorRule ?? internalColorRule;
@@ -468,7 +469,20 @@ export function LogoStudioPanel({
 
   const computedPalette = useMemo<Palette603010>(() => {
     try {
-      return derivePalette603010(activePrimaryHex, resolveHarmonyScheme(activeColorRule));
+      const base = derivePalette603010(activePrimaryHex, resolveHarmonyScheme(activeColorRule));
+      if (colorRoleMode === 'accent') {
+        const clean = activePrimaryHex.toUpperCase();
+        const r = Number.parseInt(clean.slice(1, 3), 16) || 0;
+        const g = Number.parseInt(clean.slice(3, 5), 16) || 0;
+        const b = Number.parseInt(clean.slice(5, 7), 16) || 0;
+        const luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+        return {
+          primaryHex: luminance > 0.45 ? '#0F172A' : '#F8FAFC',
+          secondaryHex: clean,
+          accentHex: clean,
+        };
+      }
+      return base;
     } catch {
       return {
         primaryHex: fallbackCard.primaryHex,
@@ -476,7 +490,7 @@ export function LogoStudioPanel({
         accentHex: fallbackCard.accentHex,
       };
     }
-  }, [activePrimaryHex, activeColorRule, fallbackCard]);
+  }, [activePrimaryHex, activeColorRule, colorRoleMode, fallbackCard]);
 
   const logoLayersByRole = useMemo(() => {
     const map = new Map<LogoVectorRole, LayerNode>();
@@ -605,6 +619,28 @@ export function LogoStudioPanel({
                 style={{ width: '10%', backgroundColor: computedPalette.accentHex }}
               />
             </div>
+          </div>
+          <div
+            role="group"
+            aria-label="Seçilen Renk Rolü"
+            style={{ display: 'flex', gap: 4, marginTop: 6 }}
+          >
+            <button
+              type="button"
+              className={`studio-btn ${colorRoleMode === 'accent' ? 'studio-btn-primary' : ''}`}
+              onClick={() => setColorRoleMode('accent')}
+              style={{ flex: 1, height: 24, fontSize: 10 }}
+            >
+              Logo / Vurgu ({activePrimaryHex.toUpperCase()})
+            </button>
+            <button
+              type="button"
+              className={`studio-btn ${colorRoleMode === 'background' ? 'studio-btn-primary' : ''}`}
+              onClick={() => setColorRoleMode('background')}
+              style={{ flex: 1, height: 24, fontSize: 10 }}
+            >
+              Zemin %60
+            </button>
           </div>
         </div>
       </div>

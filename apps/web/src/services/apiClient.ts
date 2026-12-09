@@ -352,6 +352,7 @@ export const apiClient = {
       modelOverrides?: Record<string, string>;
     },
     correlationId?: string,
+    signal?: AbortSignal,
   ): Promise<{
     reply: string;
     ghostPatch?: {
@@ -361,13 +362,14 @@ export const apiClient = {
       commands: Array<{ actor: CommandActor; commandId: CommandId; params: Record<string, unknown> }>;
       status?: string;
     } | null;
+    clarificationOptions?: Array<{ label: string; promptText: string }>;
     executedVerification: boolean;
     modelUsed: string;
     correlationId: string;
   }> {
     return requestJson(
       '/agent/chat',
-      { method: 'POST', body: JSON.stringify(payload) },
+      { method: 'POST', body: JSON.stringify(payload), signal },
       correlationId,
     );
   },

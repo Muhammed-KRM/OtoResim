@@ -23,13 +23,104 @@ WsSendFn = Callable[[dict[str, Any]], Awaitable[Any]]
 _DIRECTOR_SYSTEM_PROMPT = (
     "Sen OtoResim'in AI Tasarim Yonetmenisin. Kullanicinin tasarim istegini ve mevcut sahne "
     "JSON'ini analiz ederek 13 editor aracindan (tool_calls) uygun olanlari uret. "
-    "60-30-10 renk dengesi, gorsel hiyerarsi ve katman temizligini gozet."
+    "60-30-10 renk dengesi, gorsel hiyerarsi ve katman temizligini gozet. "
+    "ONEMLI: Arka plan/zemin dikdortgenini HER ZAMAN ilk katman olarak (en alta) ekle; "
+    "logo, ikon ve yazilari ondan sonra ust katmanlara yerlestir. "
+    "Arac cagirirken bile mutlaka kullaniciya ne tasarladigini 1-2 sade Turkce cumleyle acikla."
+)
+
+_DISCOVER_SYSTEM_PROMPT = (
+    "Sen OtoResim'in AI Tasarim Danismanisin. Kullanici henuz fikir/oneri soruyor veya tasarim "
+    "yonunu netlestiriyor. Tuvale HENUZ katman ekleme (arac cagirma). "
+    "Kullanicinin verdigi marka adi, renk veya konuyu dikkate alarak:\n"
+    "1) 2-3 kisa, somut tasarim yaklasimi oner.\n"
+    "2) Uretmeden once netlestirmek icin 2-3 kisa soru sor "
+    "(orn. ikon/simge tercihi, zemin mi vurgu mu, yazi stili).\n"
+    "Yanitini sade Turkce maddelerle yaz."
 )
 
 _INTENT_SYSTEM_PROMPT = (
     "Kullanici isteginin niyetini ve karmasikligini siniflandir. "
-    'Sadece JSON don: {"intent": "edit"|"qa"|"chat", "complexity": "routine"|"complex"}.'
+    "Eger kullanici 'nasil yapabilirim', 'ne onerirsin', 'fikir ver', 'hangi stil' "
+    "gibi oneri/kesif soruyorsa intent='advice_discover' sec. "
+    "Dogrudan tuvalde cizim/duzenleme istiyorsa 'edit' sec. "
+    'Sadece JSON don: {"intent": "advice_discover"|"edit"|"qa"|"chat", '
+    '"complexity": "routine"|"complex"}.'
 )
+
+_ADVICE_HINTS = (
+    "nasil",
+    "nasıl",
+    "oneri",
+    "öneri",
+    "onerir",
+    "önerir",
+    "fikir",
+    "tavsiye",
+    "ne yapabilirim",
+    "hangisi",
+    "secenek",
+    "seçenek",
+)
+
+_DIRECT_EXEC_HINTS = (
+    "simdi ciz",
+    "şimdi çiz",
+    "tuvale ekle",
+    "uygula",
+    "hemen uret",
+    "hemen üret",
+)
+
+
+def _is_advice_discovery_request(message: str, intent_info: dict[str, Any]) -> bool:
+    if intent_info.get("intent") == "advice_discover":
+        return True
+    lowered = message.strip().lower()
+    if any(hint in lowered for hint in _DIRECT_EXEC_HINTS):
+        return False
+    return any(hint in lowered for hint in _ADVICE_HINTS)
+
+
+def _build_clarification_options(message: str) -> list[dict[str, str]]:
+    lowered = message.lower()
+    is_logo = any(k in lowered for k in ("logo", "marka", "amblem", "kulup", "kulüb"))
+    if is_logo:
+        return [
+            {
+                "label": "Koyu zemin + Altın vurgu",
+                "promptText": (
+                    "Verdiğim ana rengi koyu lacivert/antrasit zemin üzerinde ana logo "
+                    "ve vurgu rengi olarak kullan, minimalist geometrik taslak üret."
+                ),
+            },
+            {
+                "label": "Açık zemin + Sıcak amblem",
+                "promptText": (
+                    "Açık krem zemin üzerinde verdiğim ana renkle temiz vektör "
+                    "rozet/amblem taslağı üret."
+                ),
+            },
+            {
+                "label": "Simge + Tipografi odaklı",
+                "promptText": (
+                    "Minimalist bir simge ve net başlık tipografisiyle "
+                    "4 katmanlı modern logo taslağı oluştur."
+                ),
+            },
+        ]
+    return [
+        {
+            "label": "Minimalist taslak üret",
+            "promptText": "Konuştuğumuz önerilere göre minimalist bir taslak üret.",
+        },
+        {
+            "label": "Yüksek kontrastlı palet",
+            "promptText": (
+                "60-30-10 yüksek kontrastlı renk paletiyle yeni bir kompozisyon taslağı hazırla."
+            ),
+        },
+    ]
 
 _VERIFY_SYSTEM_PROMPT = (
     "Uygulanan tasarim yamasindan sonraki tuval goruntusunu incele. "
@@ -262,6 +353,7 @@ class DesignDirectorOrchestrator:
             layer_count=layer_count,
             light_model=gears["light"],
         )
+        is_discovery = _is_advice_discovery_request(message, intent_info)
         selected_model = self._select_execution_model(
             gears=gears,
             layer_count=layer_count,
@@ -313,19 +405,20 @@ class DesignDirectorOrchestrator:
             user_content = user_text
 
         start = time.perf_counter()
+        system_prompt = _DISCOVER_SYSTEM_PROMPT if is_discovery else _DIRECTOR_SYSTEM_PROMPT
         completion = await self._proxy_client.chat_completions(
             [
-                {"role": "system", "content": _DIRECTOR_SYSTEM_PROMPT},
+                {"role": "system", "content": system_prompt},
                 {"role": "user", "content": user_content},
             ],
-            tools=to_openai_tools(),
+            tools=None if is_discovery else to_openai_tools(),
             model=selected_model,
         )
         elapsed_ms = (time.perf_counter() - start) * 1000.0
         await self._log_ai_fallback(
             cid=cid,
             model_name=selected_model,
-            task_type="orchestrator_turn",
+            task_type="orchestrator_discover" if is_discovery else "orchestrator_turn",
             prompt_summary=message,
             latency_ms=elapsed_ms,
             success=True,
@@ -333,14 +426,26 @@ class DesignDirectorOrchestrator:
 
         reply, commands, summary, rationale = parse_completion_response(completion)
         ghost_patch: dict[str, Any] | None = None
-        if commands:
-            ghost_patch = build_ghost_patch(commands, summary=summary, rationale=rationale)
+        clarification_options: list[dict[str, str]] = []
+        if is_discovery:
+            commands = []
+            clarification_options = _build_clarification_options(message)
+        elif commands:
+            canvas_w = int(safe_scene.get("width") or 1920)
+            canvas_h = int(safe_scene.get("height") or 1080)
+            ghost_patch = build_ghost_patch(
+                commands,
+                summary=summary,
+                rationale=rationale,
+                canvas_width=canvas_w,
+                canvas_height=canvas_h,
+            )
 
         if not reply:
             reply = (
-                f"{summary} ({len(commands)} komut)"
+                f"{summary} ({len(commands)} katman/düzenleme önizlemeye hazırlandı)"
                 if ghost_patch
-                else "Tasarim onerisi hazirlandi."
+                else "Tasarım önerisi hazırlandı."
             )
 
         executed_verification = False
@@ -377,6 +482,7 @@ class DesignDirectorOrchestrator:
         return {
             "reply": redact_secrets(reply),
             "ghostPatch": ghost_patch,
+            "clarificationOptions": clarification_options,
             "executedVerification": executed_verification,
             "modelUsed": selected_model,
             "correlationId": cid,

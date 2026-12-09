@@ -11,6 +11,7 @@ import {
   Loader2,
   Send,
   Sparkles,
+  Square,
   Wand2,
   Wifi,
   WifiOff,
@@ -38,11 +39,14 @@ export interface LeftDirectorPanelProps {
   regionAskActive?: boolean;
   lastError?: string | null;
   collapsed?: boolean;
+  draftValue?: string;
   starterPrompts?: readonly string[];
   onToggleCollapse?: (nextCollapsed: boolean) => void;
   onToggleDeepThink: (enabled: boolean) => void;
   onToggleRegionAsk?: () => void;
+  onDraftChange?: (text: string) => void;
   onSendMessage: (text: string) => void;
+  onCancelMessage?: () => void;
   onAcceptPatch: (patchId: string) => void;
   onRejectPatch: (patchId: string) => void;
   onApplyQaSuggestion?: (patch: DirectorSuggestedPatch) => void;
@@ -90,18 +94,28 @@ export function LeftDirectorPanel({
   regionAskActive = false,
   lastError = null,
   collapsed: controlledCollapsed,
+  draftValue,
   starterPrompts = DEFAULT_STARTER_PROMPTS,
   onToggleCollapse,
   onToggleDeepThink,
   onToggleRegionAsk,
+  onDraftChange,
   onSendMessage,
+  onCancelMessage,
   onAcceptPatch,
   onRejectPatch,
   onApplyQaSuggestion,
   onDismissQaResult,
 }: LeftDirectorPanelProps) {
   const [internalCollapsed, setInternalCollapsed] = useState(false);
-  const [draft, setDraft] = useState('');
+  const [internalDraft, setInternalDraft] = useState('');
+  const draft = draftValue !== undefined ? draftValue : internalDraft;
+  const setDraft = (next: string) => {
+    if (draftValue === undefined) {
+      setInternalDraft(next);
+    }
+    onDraftChange?.(next);
+  };
 
   const isCollapsed = controlledCollapsed ?? internalCollapsed;
   const resolvedModelLabel =
@@ -131,6 +145,11 @@ export function LeftDirectorPanel({
   };
 
   const handleTextareaKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (event.key === 'Escape' && isLoading && onCancelMessage) {
+      event.preventDefault();
+      onCancelMessage();
+      return;
+    }
     if (event.key === 'Enter' && !event.shiftKey) {
       event.preventDefault();
       submitPrompt();
@@ -375,6 +394,40 @@ export function LeftDirectorPanel({
                 >
                   {msg.content}
                 </div>
+
+                {!isUser && msg.clarificationOptions && msg.clarificationOptions.length > 0 ? (
+                  <div
+                    aria-label="Seçenek Önerileri"
+                    style={{
+                      display: 'flex',
+                      flexWrap: 'wrap',
+                      gap: 5,
+                      marginTop: 4,
+                    }}
+                  >
+                    {msg.clarificationOptions.map((opt) => (
+                      <button
+                        key={opt.label}
+                        type="button"
+                        disabled={isLoading}
+                        onClick={() => onSendMessage(opt.promptText)}
+                        style={{
+                          border: '1px solid var(--studio-accent-blue)',
+                          background: 'rgba(59, 130, 246, 0.12)',
+                          color: '#bfdbfe',
+                          borderRadius: 999,
+                          padding: '4px 9px',
+                          fontSize: 11,
+                          fontWeight: 500,
+                          cursor: isLoading ? 'not-allowed' : 'pointer',
+                          textAlign: 'left',
+                        }}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                ) : null}
               </div>
             );
           })
@@ -490,12 +543,12 @@ export function LeftDirectorPanel({
                 }}
               >
                 <Wand2 size={13} />
-                <span>GhostPatch Önizleme</span>
+                <span>Tasarım Önizlemesi</span>
               </span>
 
               <span className="studio-badge">
                 <Layers size={11} />
-                <span>{countPatchCommands(pendingPatch)} komut</span>
+                <span>{countPatchCommands(pendingPatch)} adım</span>
               </span>
             </div>
 
@@ -516,8 +569,8 @@ export function LeftDirectorPanel({
               >
                 <span>
                   {pendingPatch.approvedByVlm
-                    ? 'VLM Doğrulaması: Onaylandı'
-                    : 'VLM Doğrulaması: İnceleme Önerilir'}
+                    ? 'Görsel Kontrol Tamam'
+                    : 'Önizleme Hazır · Tuvalde İnceleyin'}
                 </span>
               </div>
             ) : null}
@@ -550,12 +603,13 @@ export function LeftDirectorPanel({
               <button
                 type="button"
                 className="studio-btn"
+                aria-label="Reddet"
                 disabled={isLoading || pendingPatch.status !== 'pending'}
                 onClick={() => onRejectPatch(pendingPatch.patchId)}
                 style={{ height: 28, fontSize: 11 }}
               >
                 <X size={13} />
-                <span>Reddet</span>
+                <span>Vazgeç</span>
               </button>
             </div>
           </section>
@@ -715,17 +769,41 @@ export function LeftDirectorPanel({
           />
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
             <span style={{ fontSize: 10, color: 'var(--studio-text-muted)' }}>
-              {deepThink ? 'Hydrogen Uzman Modu' : 'Hızlı Yönlendirme Aktif'}
+              {isLoading && onCancelMessage
+                ? 'Esc veya Durdur ile iptal edip metni geri alabilirsiniz'
+                : deepThink
+                  ? 'Hydrogen Uzman Modu'
+                  : 'Hızlı Yönlendirme Aktif'}
             </span>
-            <button
-              type="submit"
-              className="studio-btn studio-btn-primary"
-              disabled={isLoading || draft.trim().length === 0}
-              style={{ height: 28, padding: '0 12px', fontSize: 12 }}
-            >
-              <Send size={12} />
-              <span>Gönder</span>
-            </button>
+            {isLoading && onCancelMessage ? (
+              <button
+                type="button"
+                className="studio-btn studio-btn-danger"
+                aria-label="İsteği durdur"
+                onClick={onCancelMessage}
+                style={{
+                  height: 28,
+                  padding: '0 12px',
+                  fontSize: 12,
+                  background: 'rgba(239, 68, 68, 0.16)',
+                  color: '#fca5a5',
+                  border: '1px solid rgba(239, 68, 68, 0.45)',
+                }}
+              >
+                <Square size={11} />
+                <span>Durdur</span>
+              </button>
+            ) : (
+              <button
+                type="submit"
+                className="studio-btn studio-btn-primary"
+                disabled={isLoading || draft.trim().length === 0}
+                style={{ height: 28, padding: '0 12px', fontSize: 12 }}
+              >
+                <Send size={12} />
+                <span>Gönder</span>
+              </button>
+            )}
           </div>
         </form>
       </div>

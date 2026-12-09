@@ -89,13 +89,18 @@ export function App() {
   const [decomposeError, setDecomposeError] = useState<string | null>(null);
   const [isAiRelighting, setIsAiRelighting] = useState(false);
   const [logoBrandName, setLogoBrandName] = useState('OtoResim');
+  const [logoPrimaryHex, setLogoPrimaryHex] = useState('#1E3A8A');
   const [logoGenerating, setLogoGenerating] = useState(false);
   const [logoTracing, setLogoTracing] = useState(false);
   const [characterStitching, setCharacterStitching] = useState(false);
+  const [undoToast, setUndoToast] = useState<string | null>(null);
+  const undoToastTimerRef = useRef<number | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const rendererRef = useRef<SkiaRenderer | null>(null);
   const ghostManagerRef = useRef<GhostPreviewManager | null>(null);
   const regionAskToolRef = useRef<RegionAskTool | null>(null);
+  const agentAbortRef = useRef<AbortController | null>(null);
+  const agentProgressTimersRef = useRef<number[]>([]);
 
   if (!ghostManagerRef.current) {
     ghostManagerRef.current = new GhostPreviewManager(useStudioStore.getState().commandBus);
@@ -113,6 +118,7 @@ export function App() {
   const progressPercent = useAgentStore((s) => s.progressPercent);
   const wsStatus = useAgentStore((s) => s.wsStatus);
   const agentError = useAgentStore((s) => s.lastError);
+  const draftPrompt = useAgentStore((s) => s.draftPrompt);
 
   const activeDisplayDoc = stagedPreviewDoc ?? document;
 
@@ -539,38 +545,86 @@ export function App() {
     [dispatchCommand],
   );
 
+  const clearAgentProgressTimers = useCallback(() => {
+    for (const tid of agentProgressTimersRef.current) {
+      window.clearTimeout(tid);
+    }
+    agentProgressTimersRef.current = [];
+  }, []);
+
+  const handleCancelAgentMessage = useCallback(() => {
+    agentAbortRef.current?.abort();
+  }, []);
+
   const handleSendAgentMessage = useCallback(async (text: string) => {
+    agentAbortRef.current?.abort();
+    clearAgentProgressTimers();
+
+    const controller = new AbortController();
+    agentAbortRef.current = controller;
+
     const store = useAgentStore.getState();
     const studio = useStudioStore.getState();
+
+    // Sohbetten #HEX renk ve marka adını Logo Stüdyosuna senkronize et
+    const hexMatch = text.match(/#([0-9a-fA-F]{6})\b/);
+    if (hexMatch) {
+      setLogoPrimaryHex(`#${hexMatch[1].toUpperCase()}`);
+    }
+    const brandMatch = text.match(/(?:bu\s+)?([A-Za-zÇĞİÖŞÜçğıöşü0-9\s]{2,32}?)\s+adında/i);
+    if (brandMatch?.[1]?.trim()) {
+      setLogoBrandName(brandMatch[1].trim());
+    }
     store.setError(null);
     store.setLoading(true);
     store.setProgress('İstek hazırlanıyor', 20);
-    store.addMessage({ role: 'user', content: text });
+    const userMsg = store.addMessage({ role: 'user', content: text });
 
+    agentProgressTimersRef.current = [
+      window.setTimeout(() => {
+        if (!controller.signal.aborted && useAgentStore.getState().isLoading) {
+          useAgentStore.getState().setProgress('Niyet analiz ediliyor', 42);
+        }
+      }, 700),
+      window.setTimeout(() => {
+        if (!controller.signal.aborted && useAgentStore.getState().isLoading) {
+          useAgentStore.getState().setProgress('AI yanıtı oluşturuluyor', 72);
+        }
+      }, 2400),
+    ];
+
+    // Boş tuvalde 1920x1080 gereksiz PNG gönderimini atla (hız + timeout koruması)
     let snapshotBase64: string | undefined;
-    try {
-      const url = canvasRef.current?.toDataURL('image/png');
-      if (url && url.includes(',')) {
-        snapshotBase64 = url.split(',')[1];
+    if (studio.document.layers.length > 0) {
+      try {
+        const url = canvasRef.current?.toDataURL('image/png');
+        if (url && url.includes(',')) {
+          snapshotBase64 = url.split(',')[1];
+        }
+      } catch {
+        snapshotBase64 = undefined;
       }
-    } catch {
-      snapshotBase64 = undefined;
     }
 
     try {
-      const response = await apiClient.agentChat({
-        projectId: studio.projectId,
-        message: text,
-        sceneJson: studio.document,
-        snapshotBase64,
-        deepThink: store.deepThink,
-      });
+      const response = await apiClient.agentChat(
+        {
+          projectId: studio.projectId,
+          message: text,
+          sceneJson: studio.document,
+          snapshotBase64,
+          deepThink: store.deepThink,
+        },
+        undefined,
+        controller.signal,
+      );
 
       store.addMessage({
         role: 'assistant',
         content: response.reply,
         modelUsed: response.modelUsed,
         ghostPatchId: response.ghostPatch?.patchId,
+        clarificationOptions: response.clarificationOptions,
       });
 
       if (response.ghostPatch && response.ghostPatch.commands.length > 0) {
@@ -596,11 +650,36 @@ export function App() {
         });
       }
     } catch (err) {
-      store.setError(err instanceof Error ? err.message : 'AI yönetmen isteği başarısız oldu.');
+      const isAborted =
+        controller.signal.aborted ||
+        (err instanceof DOMException && err.name === 'AbortError') ||
+        (err instanceof Error && err.name === 'AbortError');
+      if (isAborted) {
+        store.removeMessage(userMsg.id);
+        store.setDraftPrompt(text);
+        store.setError(null);
+      } else {
+        store.setError(err instanceof Error ? err.message : 'AI yönetmen isteği başarısız oldu.');
+      }
     } finally {
+      clearAgentProgressTimers();
+      if (agentAbortRef.current === controller) {
+        agentAbortRef.current = null;
+      }
       store.setLoading(false);
       store.setProgress(null, 0);
     }
+  }, [clearAgentProgressTimers]);
+
+  const showUndoToast = useCallback((label: string) => {
+    if (undoToastTimerRef.current !== null) {
+      window.clearTimeout(undoToastTimerRef.current);
+    }
+    setUndoToast(label);
+    undoToastTimerRef.current = window.setTimeout(() => {
+      setUndoToast(null);
+      undoToastTimerRef.current = null;
+    }, 6000);
   }, []);
 
   const handleAcceptPatch = useCallback(() => {
@@ -619,7 +698,8 @@ export function App() {
     ghostManagerRef.current?.reject();
     setStagedPreviewDoc(null);
     agentState.clearPendingPatch();
-  }, [dispatchCommand]);
+    showUndoToast('Tasarım uygulandı');
+  }, [dispatchCommand, showUndoToast]);
 
   const handleRejectPatch = useCallback(() => {
     ghostManagerRef.current?.reject();
@@ -1072,11 +1152,14 @@ export function App() {
           wsStatus={wsStatus}
           regionAskActive={regionAskActive}
           lastError={agentError}
+          draftValue={draftPrompt}
+          onDraftChange={(next) => useAgentStore.getState().setDraftPrompt(next)}
           onToggleDeepThink={(enabled) => useAgentStore.getState().setDeepThink(enabled)}
           onToggleRegionAsk={() => setRegionAskActive((prev) => !prev)}
           onSendMessage={(text) => {
             void handleSendAgentMessage(text);
           }}
+          onCancelMessage={handleCancelAgentMessage}
           onAcceptPatch={() => handleAcceptPatch()}
           onRejectPatch={() => handleRejectPatch()}
           onApplyQaSuggestion={handleApplyQaSuggestion}
@@ -1154,6 +1237,8 @@ export function App() {
             <LogoStudioPanel
               brandName={logoBrandName}
               onChangeBrandName={setLogoBrandName}
+              primaryHex={logoPrimaryHex}
+              onChangePrimaryHex={setLogoPrimaryHex}
               layers={activeDisplayDoc.layers}
               selectedLayerId={selectedLayerId}
               onSelectLayer={selectLayer}
@@ -1230,6 +1315,120 @@ export function App() {
           setToolOptions({ sketchSemanticColor: hex as SketchSemanticColor })
         }
       />
+
+      {pendingPatch && stagedPreviewDoc ? (
+        <div
+          role="region"
+          aria-label="Önizleme Modu Çubuğu"
+          style={{
+            position: 'fixed',
+            top: 54,
+            left: '50%',
+            transform: 'translateX(-50%)',
+            zIndex: 40,
+            display: 'flex',
+            alignItems: 'center',
+            gap: 10,
+            padding: '6px 12px',
+            borderRadius: 999,
+            background: 'rgba(15, 23, 42, 0.92)',
+            border: '1px solid var(--studio-accent-blue)',
+            color: '#f8fafc',
+            fontSize: 12,
+            boxShadow: '0 8px 24px rgba(0, 0, 0, 0.35)',
+          }}
+        >
+          <span>Önizleme Modu (Kalıcı değil)</span>
+          <button
+            type="button"
+            className="studio-btn studio-btn-primary"
+            onClick={() => handleAcceptPatch()}
+            style={{ height: 24, padding: '0 10px', fontSize: 11 }}
+          >
+            Uygula
+          </button>
+          <button
+            type="button"
+            className="studio-btn studio-btn-ghost"
+            onClick={() => handleRejectPatch()}
+            style={{ height: 24, padding: '0 10px', fontSize: 11 }}
+          >
+            Vazgeç
+          </button>
+        </div>
+      ) : null}
+
+      {activeDisplayDoc.mode === 'free' &&
+      agentMessages.some(
+        (m) => m.role === 'user' && /\b(logo|amblem|marka)\b/i.test(m.content),
+      ) ? (
+        <div
+          role="status"
+          style={{
+            position: 'fixed',
+            bottom: undoToast ? 64 : 20,
+            left: '50%',
+            transform: 'translateX(-50%)',
+            zIndex: 40,
+            display: 'flex',
+            alignItems: 'center',
+            gap: 8,
+            padding: '6px 12px',
+            borderRadius: 999,
+            background: 'rgba(30, 41, 59, 0.94)',
+            border: '1px solid var(--studio-border-strong)',
+            color: '#e2e8f0',
+            fontSize: 12,
+          }}
+        >
+          <span>Logo tasarımı için özel vektör araçları Logo Stüdyosunda hazır.</span>
+          <button
+            type="button"
+            className="studio-btn studio-btn-primary"
+            onClick={() => handleModeChange('logo')}
+            style={{ height: 24, padding: '0 10px', fontSize: 11 }}
+          >
+            Logo Stüdyosuna Geç
+          </button>
+        </div>
+      ) : null}
+
+      {undoToast ? (
+        <div
+          role="status"
+          aria-label="Geri Al Bildirimi"
+          style={{
+            position: 'fixed',
+            bottom: 20,
+            left: '50%',
+            transform: 'translateX(-50%)',
+            zIndex: 45,
+            display: 'flex',
+            alignItems: 'center',
+            gap: 10,
+            padding: '8px 14px',
+            borderRadius: 999,
+            background: 'rgba(15, 23, 42, 0.95)',
+            border: '1px solid rgba(34, 197, 94, 0.5)',
+            color: '#f8fafc',
+            fontSize: 12,
+            boxShadow: '0 8px 24px rgba(0, 0, 0, 0.4)',
+          }}
+        >
+          <span>{undoToast}</span>
+          <button
+            type="button"
+            className="studio-btn studio-btn-ghost"
+            onClick={() => {
+              undo();
+              setUndoToast(null);
+            }}
+            style={{ height: 24, padding: '0 10px', fontSize: 11, color: '#93c5fd' }}
+          >
+            Geri Al
+          </button>
+        </div>
+      ) : null}
     </div>
   );
 }
