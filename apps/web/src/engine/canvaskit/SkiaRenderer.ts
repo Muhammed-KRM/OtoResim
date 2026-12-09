@@ -171,8 +171,130 @@ function toRect(ck: any, left: number, top: number, right: number, bottom: numbe
 function resolveLayerFillHex(layer: LayerNode): string {
   const data = layer.data ?? {};
   if (typeof data.fillHex === 'string') return data.fillHex;
+  if (typeof data.fill === 'string') return data.fill;
   if (typeof data.colorHex === 'string') return data.colorHex;
+  if (typeof data.color === 'string') return data.color;
   return '#3B82F6';
+}
+
+interface ParsedSvgPathSpec {
+  d: string;
+  fill?: string;
+  stroke?: string;
+  strokeWidth?: number;
+}
+
+function extractAttr(tag: string, name: string): string | undefined {
+  const m = tag.match(new RegExp(`\\b${name}\\s*=\\s*["']([^"']+)["']`, 'i'));
+  return m?.[1]?.trim();
+}
+
+function extractSvgPathSpecs(data: Record<string, unknown>): ParsedSvgPathSpec[] {
+  const specs: ParsedSvgPathSpec[] = [];
+  const directPath =
+    (typeof data.svgPath === 'string' && data.svgPath.trim()) ||
+    (typeof data.path === 'string' && data.path.trim()) ||
+    (typeof data.d === 'string' && data.d.trim()) ||
+    '';
+  if (directPath) {
+    specs.push({
+      d: directPath,
+      fill: typeof data.fillHex === 'string' ? data.fillHex : undefined,
+      stroke: typeof data.strokeHex === 'string' ? data.strokeHex : undefined,
+      strokeWidth: typeof data.strokeWidth === 'number' ? data.strokeWidth : undefined,
+    });
+  }
+
+  const markup = typeof data.svgMarkup === 'string' ? data.svgMarkup : '';
+  if (!markup) return specs;
+
+  for (const match of markup.matchAll(/<path\b[^>]*>/gi)) {
+    const tag = match[0];
+    const d = extractAttr(tag, 'd');
+    if (d) {
+      const sw = Number(extractAttr(tag, 'stroke-width'));
+      specs.push({
+        d,
+        fill: extractAttr(tag, 'fill'),
+        stroke: extractAttr(tag, 'stroke'),
+        strokeWidth: Number.isFinite(sw) && sw > 0 ? sw : undefined,
+      });
+    }
+  }
+
+  for (const match of markup.matchAll(/<polygon\b[^>]*>/gi)) {
+    const tag = match[0];
+    const pts = extractAttr(tag, 'points');
+    if (pts) {
+      const nums = pts.trim().split(/[\s,]+/).map(Number).filter(Number.isFinite);
+      if (nums.length >= 6) {
+        let d = `M ${nums[0]} ${nums[1]}`;
+        for (let i = 2; i + 1 < nums.length; i += 2) {
+          d += ` L ${nums[i]} ${nums[i + 1]}`;
+        }
+        d += ' Z';
+        const sw = Number(extractAttr(tag, 'stroke-width'));
+        specs.push({
+          d,
+          fill: extractAttr(tag, 'fill'),
+          stroke: extractAttr(tag, 'stroke'),
+          strokeWidth: Number.isFinite(sw) && sw > 0 ? sw : undefined,
+        });
+      }
+    }
+  }
+
+  for (const match of markup.matchAll(/<circle\b[^>]*>/gi)) {
+    const tag = match[0];
+    const cx = Number(extractAttr(tag, 'cx') ?? 0);
+    const cy = Number(extractAttr(tag, 'cy') ?? 0);
+    const r = Number(extractAttr(tag, 'r') ?? 0);
+    if (Number.isFinite(r) && r > 0) {
+      const d = `M ${cx - r} ${cy} A ${r} ${r} 0 1 0 ${cx + r} ${cy} A ${r} ${r} 0 1 0 ${cx - r} ${cy} Z`;
+      const sw = Number(extractAttr(tag, 'stroke-width'));
+      specs.push({
+        d,
+        fill: extractAttr(tag, 'fill'),
+        stroke: extractAttr(tag, 'stroke'),
+        strokeWidth: Number.isFinite(sw) && sw > 0 ? sw : undefined,
+      });
+    }
+  }
+
+  for (const match of markup.matchAll(/<rect\b[^>]*>/gi)) {
+    const tag = match[0];
+    const x = Number(extractAttr(tag, 'x') ?? 0);
+    const y = Number(extractAttr(tag, 'y') ?? 0);
+    const w = Number(extractAttr(tag, 'width') ?? 0);
+    const h = Number(extractAttr(tag, 'height') ?? 0);
+    if (w > 0 && h > 0) {
+      const d = `M ${x} ${y} H ${x + w} V ${y + h} H ${x} Z`;
+      const sw = Number(extractAttr(tag, 'stroke-width'));
+      specs.push({
+        d,
+        fill: extractAttr(tag, 'fill'),
+        stroke: extractAttr(tag, 'stroke'),
+        strokeWidth: Number.isFinite(sw) && sw > 0 ? sw : undefined,
+      });
+    }
+  }
+
+  return specs;
+}
+
+function buildRegularPolygonSvgPath(sides: number, width: number, height: number): string {
+  const cx = width / 2;
+  const cy = height / 2;
+  const rx = width / 2;
+  const ry = height / 2;
+  let d = '';
+  for (let i = 0; i < sides; i++) {
+    const angle = -Math.PI / 2 + (i * 2 * Math.PI) / sides;
+    const px = cx + rx * Math.cos(angle);
+    const py = cy + ry * Math.sin(angle);
+    d += i === 0 ? `M ${px.toFixed(2)} ${py.toFixed(2)}` : ` L ${px.toFixed(2)} ${py.toFixed(2)}`;
+  }
+  return `${d} Z`;
 }
 
 function createSkiaStrokePaint(
@@ -603,25 +725,55 @@ export class SkiaRenderer {
       case 'vector': {
         const points = Array.isArray(data.bezierPoints) ? (data.bezierPoints as BezierPoint[]) : [];
         const closed = Boolean(data.closed ?? true);
-        let skPath: any = null;
         if (points.length > 0) {
-          skPath = buildSkiaPath(ck, points, closed);
-        } else if (typeof data.svgPath === 'string' && ck.Path?.MakeFromSVGString) {
-          skPath = ck.Path.MakeFromSVGString(data.svgPath);
+          const skPath = buildSkiaPath(ck, points, closed);
+          if (skPath) {
+            disposables.push(skPath);
+            if (data.fillHex !== 'none') {
+              canvas.drawPath?.(skPath, paint);
+            }
+            const stroke = layer.styles?.stroke ?? (
+              typeof data.strokeHex === 'string'
+                ? { color: data.strokeHex, width: typeof data.strokeWidth === 'number' ? data.strokeWidth : 2 }
+                : null
+            );
+            if (stroke && stroke.width > 0) {
+              const strokePaint = createSkiaStrokePaint(ck, stroke.color, stroke.width, opacity, disposables);
+              canvas.drawPath?.(skPath, strokePaint);
+            }
+          }
+          break;
         }
 
-        if (skPath) {
+        const svgSpecs = extractSvgPathSpecs(data);
+        for (const spec of svgSpecs) {
+          const skPath = ck.Path?.MakeFromSVGString ? ck.Path.MakeFromSVGString(spec.d) : null;
+          if (!skPath) continue;
           disposables.push(skPath);
-          if (data.fillHex !== 'none') {
-            canvas.drawPath?.(skPath, paint);
+
+          const resolvedFill = spec.fill ?? (typeof data.fillHex === 'string' ? data.fillHex : undefined);
+          if (resolvedFill !== 'none') {
+            if (resolvedFill && resolvedFill.startsWith('#')) {
+              const customFill = new ck.Paint();
+              disposables.push(customFill);
+              customFill.setAntiAlias?.(true);
+              customFill.setColor?.(toSkiaColor(ck, resolvedFill, opacity));
+              canvas.drawPath?.(skPath, customFill);
+            } else {
+              canvas.drawPath?.(skPath, paint);
+            }
           }
-          const stroke = layer.styles?.stroke ?? (
-            typeof data.strokeHex === 'string'
-              ? { color: data.strokeHex, width: typeof data.strokeWidth === 'number' ? data.strokeWidth : 2 }
-              : null
-          );
-          if (stroke && stroke.width > 0) {
-            const strokePaint = createSkiaStrokePaint(ck, stroke.color, stroke.width, opacity, disposables);
+
+          const strokeColor =
+            (spec.stroke && spec.stroke !== 'none' ? spec.stroke : undefined) ??
+            layer.styles?.stroke?.color ??
+            (typeof data.strokeHex === 'string' && data.strokeHex !== 'none' ? data.strokeHex : undefined);
+          const strokeWidth =
+            spec.strokeWidth ??
+            layer.styles?.stroke?.width ??
+            (typeof data.strokeWidth === 'number' ? data.strokeWidth : 2);
+          if (strokeColor && strokeWidth > 0) {
+            const strokePaint = createSkiaStrokePaint(ck, strokeColor, strokeWidth, opacity, disposables);
             canvas.drawPath?.(skPath, strokePaint);
           }
         }
@@ -629,15 +781,32 @@ export class SkiaRenderer {
       }
 
       case 'shape': {
-        const shape = typeof data.shape === 'string' ? data.shape : 'rect';
+        const shape =
+          typeof data.shape === 'string'
+            ? data.shape
+            : typeof data.shapeKind === 'string'
+              ? data.shapeKind
+              : 'rect';
         const width = typeof data.width === 'number' ? data.width : 120;
         const height = typeof data.height === 'number' ? data.height : 120;
         const radius = typeof data.radius === 'number' ? data.radius : Math.min(width, height) / 2;
 
         if (shape === 'circle' && typeof canvas.drawCircle === 'function') {
-          canvas.drawCircle(0, 0, radius, paint);
+          canvas.drawCircle(width / 2, height / 2, radius, paint);
         } else if (shape === 'ellipse' && typeof canvas.drawOval === 'function') {
           canvas.drawOval(toRect(ck, 0, 0, width, height), paint);
+        } else if (
+          (shape === 'hexagon' || shape === 'polygon' || shape === 'triangle') &&
+          ck.Path?.MakeFromSVGString
+        ) {
+          const sides = shape === 'triangle' ? 3 : 6;
+          const polyPath = ck.Path.MakeFromSVGString(buildRegularPolygonSvgPath(sides, width, height));
+          if (polyPath) {
+            disposables.push(polyPath);
+            canvas.drawPath?.(polyPath, paint);
+          } else {
+            canvas.drawRect?.(toRect(ck, 0, 0, width, height), paint);
+          }
         } else if (
           typeof data.cornerRadius === 'number' &&
           data.cornerRadius > 0 &&
@@ -665,8 +834,41 @@ export class SkiaRenderer {
       case 'text': {
         const text = typeof data.text === 'string' ? data.text : layer.name;
         const fontSize = typeof data.fontSize === 'number' ? data.fontSize : 32;
-        const boundsWidth = typeof data.boundsWidth === 'number' ? data.boundsWidth : 400;
+        const boundsWidth = typeof data.boundsWidth === 'number' ? data.boundsWidth : Math.max(400, text.length * fontSize * 0.72);
+        const fontFamily = typeof data.fontFamily === 'string' ? data.fontFamily : 'sans-serif';
+        const fontWeight = typeof data.fontWeight === 'string' ? data.fontWeight : '600';
         const warp = data.warp as TextWarpConfig | undefined;
+
+        if (
+          typeof document !== 'undefined' &&
+          typeof ck.MakeImageFromCanvasImageSource === 'function' &&
+          typeof canvas.drawImage === 'function'
+        ) {
+          const offscreen = document.createElement('canvas');
+          const pad = Math.ceil(fontSize * 0.6);
+          offscreen.width = Math.max(64, Math.ceil(boundsWidth + pad * 2));
+          offscreen.height = Math.max(48, Math.ceil(fontSize * 2.2 + pad * 2));
+          const ctx2d = offscreen.getContext('2d');
+          if (ctx2d) {
+            ctx2d.clearRect(0, 0, offscreen.width, offscreen.height);
+            ctx2d.fillStyle = resolveLayerFillHex(layer);
+            ctx2d.font = `${fontWeight} ${fontSize}px ${fontFamily}, sans-serif`;
+            ctx2d.textBaseline = 'alphabetic';
+            const baseY = pad + fontSize;
+            if (warp && warp.preset !== 'none') {
+              drawWarpedText(ctx2d, null, ctx2d.font, text, pad, baseY, boundsWidth, fontSize, warp);
+            } else {
+              ctx2d.fillText(text, pad, baseY);
+            }
+            const skImg = ck.MakeImageFromCanvasImageSource(offscreen);
+            if (skImg) {
+              disposables.push(skImg);
+              canvas.drawImage(skImg, -pad, -baseY, paint);
+              break;
+            }
+          }
+        }
+
         const font = typeof ck.Font === 'function' ? new ck.Font(null, fontSize) : null;
         if (font) disposables.push(font);
 
@@ -814,6 +1016,27 @@ export class SkiaRenderer {
         if (layer.styles?.stroke || typeof data.strokeHex === 'string') {
           ctx.strokeStyle = layer.styles?.stroke?.color ?? String(data.strokeHex);
           ctx.stroke();
+        }
+      } else if (typeof Path2D !== 'undefined') {
+        const svgSpecs = extractSvgPathSpecs(data);
+        for (const spec of svgSpecs) {
+          const path2d = new Path2D(spec.d);
+          const resolvedFill = spec.fill ?? (typeof data.fillHex === 'string' ? data.fillHex : undefined);
+          if (resolvedFill !== 'none') {
+            if (resolvedFill && resolvedFill.startsWith('#')) {
+              ctx.fillStyle = resolvedFill;
+            }
+            ctx.fill(path2d);
+          }
+          const strokeColor =
+            (spec.stroke && spec.stroke !== 'none' ? spec.stroke : undefined) ??
+            layer.styles?.stroke?.color ??
+            (typeof data.strokeHex === 'string' && data.strokeHex !== 'none' ? data.strokeHex : undefined);
+          if (strokeColor) {
+            ctx.strokeStyle = strokeColor;
+            ctx.lineWidth = spec.strokeWidth ?? layer.styles?.stroke?.width ?? 2;
+            ctx.stroke(path2d);
+          }
         }
       }
     } else if (layer.type === 'text') {

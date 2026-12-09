@@ -22,7 +22,26 @@ export const SKETCH_SEMANTIC_COLORS = [
 ] as const;
 
 export type SketchSemanticColor = (typeof SKETCH_SEMANTIC_COLORS)[number];
-export type ShapeKind = 'rect' | 'ellipse';
+export type ShapeKind =
+  | 'rect'
+  | 'ellipse'
+  | 'circle'
+  | 'rounded_rect'
+  | 'polygon'
+  | 'hexagon'
+  | 'triangle'
+  | 'star';
+
+const VALID_SHAPE_KINDS: readonly ShapeKind[] = [
+  'rect',
+  'ellipse',
+  'circle',
+  'rounded_rect',
+  'polygon',
+  'hexagon',
+  'triangle',
+  'star',
+];
 
 const VALID_LAYER_TYPES: readonly LayerType[] = [
   'raster',
@@ -145,10 +164,10 @@ function assertSketchColor(value: unknown): SketchSemanticColor {
 
 function assertShapeKind(value: unknown): ShapeKind {
   if (value === undefined) return 'rect';
-  if (value !== 'rect' && value !== 'ellipse') {
-    throw new Error(`Invalid shapeKind: ${String(value)}. Expected 'rect' or 'ellipse'`);
+  if (typeof value === 'string' && VALID_SHAPE_KINDS.includes(value as ShapeKind)) {
+    return value as ShapeKind;
   }
-  return value;
+  throw new Error(`Invalid shapeKind: ${String(value)}. Expected 'rect' or 'ellipse'`);
 }
 
 /**
@@ -173,8 +192,29 @@ export const handleLayerCreate: CommandHandler = (doc, payload) => {
       ? (params.transform as Partial<LayerTransform>)
       : undefined;
 
+  if (typeof params.x === 'number' || typeof params.y === 'number') {
+    transformInput = {
+      ...transformInput,
+      ...(typeof params.x === 'number' ? { x: params.x } : {}),
+      ...(typeof params.y === 'number' ? { y: params.y } : {}),
+    };
+  }
+
+  if (
+    rawData.fillHex === undefined &&
+    (params.fillHex !== undefined ||
+      params.fill !== undefined ||
+      rawData.fill !== undefined ||
+      params.color !== undefined ||
+      rawData.color !== undefined)
+  ) {
+    rawData.fillHex = String(
+      params.fillHex ?? params.fill ?? rawData.fill ?? params.color ?? rawData.color,
+    );
+  }
+
   if (type === 'shape') {
-    const shapeKind = assertShapeKind(params.shapeKind ?? rawData.shapeKind);
+    const shapeKind = assertShapeKind(params.shapeKind ?? params.shape ?? rawData.shapeKind ?? rawData.shape);
     const width = Number(params.width ?? rawData.width ?? 120);
     const height = Number(params.height ?? rawData.height ?? 120);
     if (!Number.isFinite(width) || width <= 0 || !Number.isFinite(height) || height <= 0) {
@@ -184,6 +224,7 @@ export const handleLayerCreate: CommandHandler = (doc, payload) => {
     const y = Number(params.y ?? transformInput?.y ?? 0);
     transformInput = { ...transformInput, x, y };
     rawData.shapeKind = shapeKind;
+    rawData.shape = shapeKind;
     rawData.width = width;
     rawData.height = height;
     rawData.fillHex = String(params.fillHex ?? rawData.fillHex ?? '#2563EB');

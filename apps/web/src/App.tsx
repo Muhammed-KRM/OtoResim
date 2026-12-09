@@ -571,7 +571,9 @@ export function App() {
     if (hexMatch) {
       setLogoPrimaryHex(`#${hexMatch[1].toUpperCase()}`);
     }
-    const brandMatch = text.match(/(?:bu\s+)?([A-Za-zÇĞİÖŞÜçğıöşü0-9\s]{2,32}?)\s+adında/i);
+    const brandMatch = text.match(
+      /(?:bu|marka(?:\s+adı)?(?:\s*[:=])?)\s+([A-Za-zÇĞİÖŞÜçğıöşü0-9]+(?:\s+[A-Za-zÇĞİÖŞÜçğıöşü0-9]+){0,2})\s+(?:adında|isimli)/i,
+    );
     if (brandMatch?.[1]?.trim()) {
       setLogoBrandName(brandMatch[1].trim());
     }
