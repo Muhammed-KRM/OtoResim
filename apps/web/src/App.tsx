@@ -88,6 +88,8 @@ import { bytesToBlob, exportYouTubeJpg } from './engine/io/ExportPipeline.js';
 import {
   LayerDecomposeModal,
   type DecomposePreviewLayer,
+  type DetectedSemanticObject,
+  type LayerDecomposeDetectedRequest,
   type LayerDecomposeRequest,
 } from './components/modals/LayerDecomposeModal.js';
 
@@ -1694,6 +1696,133 @@ export function App() {
     }
   }, [decomposeOpen, activeDecomposeSourceLayer]);
 
+  const applyDecomposedLayers = useCallback(
+    (items: DecomposePreviewLayer[], isCanvasSplit: boolean) => {
+      setDecomposeLayers(items);
+      const sourceLayer = isCanvasSplit ? activeDecomposeSourceLayer : null;
+      const srcDataW =
+        sourceLayer && typeof sourceLayer.data?.width === 'number' && sourceLayer.data.width > 0
+          ? sourceLayer.data.width
+          : 0;
+      const srcDataH =
+        sourceLayer && typeof sourceLayer.data?.height === 'number' && sourceLayer.data.height > 0
+          ? sourceLayer.data.height
+          : 0;
+      const maxX2 = items.reduce((acc, it) => {
+        const b = Array.isArray(it.bbox) && it.bbox.length >= 4 ? it.bbox : [0, 0, 0, 0];
+        return Math.max(acc, Number(b[0]) + Number(b[2]));
+      }, 0);
+      const maxY2 = items.reduce((acc, it) => {
+        const b = Array.isArray(it.bbox) && it.bbox.length >= 4 ? it.bbox : [0, 0, 0, 0];
+        return Math.max(acc, Number(b[1]) + Number(b[3]));
+      }, 0);
+      const scaleX =
+        isCanvasSplit && sourceLayer && srcDataW > 0 && maxX2 > 0
+          ? (srcDataW * Math.abs(sourceLayer.transform.scaleX || 1)) / Math.max(srcDataW, maxX2)
+          : 1;
+      const scaleY =
+        isCanvasSplit && sourceLayer && srcDataH > 0 && maxY2 > 0
+          ? (srcDataH * Math.abs(sourceLayer.transform.scaleY || 1)) / Math.max(srcDataH, maxY2)
+          : 1;
+      const offsetX = isCanvasSplit && sourceLayer ? sourceLayer.transform.x : 0;
+      const offsetY = isCanvasSplit && sourceLayer ? sourceLayer.transform.y : 0;
+
+      for (const item of items) {
+        const rawRec = item as unknown as Record<string, unknown>;
+        const bbox =
+          Array.isArray(item.bbox) && item.bbox.length >= 4
+            ? item.bbox.map((v) => Number(v))
+            : undefined;
+        const bx =
+          bbox && Number.isFinite(bbox[0]) ? Math.round(offsetX + bbox[0] * scaleX) : offsetX;
+        const by =
+          bbox && Number.isFinite(bbox[1]) ? Math.round(offsetY + bbox[1] * scaleY) : offsetY;
+        const bw =
+          bbox && Number.isFinite(bbox[2]) && bbox[2] > 0
+            ? Math.max(8, Math.round(bbox[2] * scaleX))
+            : 256;
+        const bh =
+          bbox && Number.isFinite(bbox[3]) && bbox[3] > 0
+            ? Math.max(8, Math.round(bbox[3] * scaleY))
+            : 256;
+
+        const rawB64 = stripDataUriPrefix(
+          String(item.rgbaB64 ?? item.rgba_b64 ?? rawRec.imageB64 ?? ''),
+        );
+        const dataUri = rawB64 ? toPngDataUri(rawB64) : undefined;
+        const svgMarkup =
+          typeof (rawRec.svgMarkup ?? rawRec.svg_markup) === 'string'
+            ? String(rawRec.svgMarkup ?? rawRec.svg_markup)
+            : '';
+        const fillHex =
+          typeof (rawRec.fillHex ?? rawRec.fill_hex) === 'string'
+            ? String(rawRec.fillHex ?? rawRec.fill_hex)
+            : undefined;
+        const fillMethod = item.fillMethod ?? item.fill_method;
+        const semanticRole =
+          item.semanticRole ??
+          (typeof rawRec.semanticRole === 'string' ? rawRec.semanticRole : undefined);
+        const isVectorItem = item.type === 'vector' && Boolean(svgMarkup);
+
+        dispatchCommand({
+          actor: 'ai_agent',
+          commandId: 'layer.create',
+          params: {
+            type: isVectorItem ? 'vector' : item.type === 'text' ? 'text' : 'raster',
+            name: item.label || 'Ayrıştırılmış Katman',
+            semanticRole: semanticRole ?? fillMethod ?? 'decomposed',
+            x: bx,
+            y: by,
+            width: bw,
+            height: bh,
+            data: {
+              width: bw,
+              height: bh,
+              fillMethod,
+              bbox: [bx, by, bw, bh],
+              ...(isVectorItem
+                ? {
+                    svgMarkup,
+                    fillHex: fillHex ?? '#E8B204',
+                    strokeHex: 'none',
+                  }
+                : {}),
+              ...(item.type === 'text'
+                ? {
+                    text: item.label || 'Metin',
+                    fontSize: Math.min(96, Math.max(18, Math.round(bh * 0.7))),
+                  }
+                : {}),
+              ...(!isVectorItem && rawB64
+                ? {
+                    imageB64: rawB64,
+                    rgbaB64: rawB64,
+                    dataUri,
+                    mimeType: 'image/png',
+                  }
+                : {}),
+            },
+          },
+        });
+      }
+
+      if (isCanvasSplit && sourceLayer && items.length > 0) {
+        dispatchCommand({
+          actor: 'user',
+          commandId: 'layer.update',
+          params: {
+            layerId: sourceLayer.id,
+            visible: false,
+          },
+        });
+        showUndoToast(
+          `${items.length} nesne/parça katmanına ayrıldı (orijinal katman yedekte gizlendi)`,
+        );
+      }
+    },
+    [activeDecomposeSourceLayer, dispatchCommand, showUndoToast],
+  );
+
   // Katmanlara Ayır: item.bbox -> x/y/width/height ve rgbaB64 -> imageB64 + dataUri (Gap 14)
   const handleDecomposeImage = useCallback(
     async (req: LayerDecomposeRequest) => {
@@ -1706,123 +1835,10 @@ export function App() {
           selectedItems: req.selectedItems,
         });
         const items = res.layers as unknown as DecomposePreviewLayer[];
-        setDecomposeLayers(items);
         const isCanvasSplit =
           req.selectedItems.includes('logo_parts') ||
           req.selectedItems.includes('logo_vector_parts');
-        const sourceLayer = isCanvasSplit ? activeDecomposeSourceLayer : null;
-        const srcDataW =
-          sourceLayer && typeof sourceLayer.data?.width === 'number' && sourceLayer.data.width > 0
-            ? sourceLayer.data.width
-            : 0;
-        const srcDataH =
-          sourceLayer && typeof sourceLayer.data?.height === 'number' && sourceLayer.data.height > 0
-            ? sourceLayer.data.height
-            : 0;
-        const maxX2 = items.reduce((acc, it) => {
-          const b = Array.isArray(it.bbox) && it.bbox.length >= 4 ? it.bbox : [0, 0, 0, 0];
-          return Math.max(acc, Number(b[0]) + Number(b[2]));
-        }, 0);
-        const maxY2 = items.reduce((acc, it) => {
-          const b = Array.isArray(it.bbox) && it.bbox.length >= 4 ? it.bbox : [0, 0, 0, 0];
-          return Math.max(acc, Number(b[1]) + Number(b[3]));
-        }, 0);
-        const scaleX =
-          isCanvasSplit && sourceLayer && srcDataW > 0 && maxX2 > 0
-            ? (srcDataW * Math.abs(sourceLayer.transform.scaleX || 1)) / Math.max(srcDataW, maxX2)
-            : 1;
-        const scaleY =
-          isCanvasSplit && sourceLayer && srcDataH > 0 && maxY2 > 0
-            ? (srcDataH * Math.abs(sourceLayer.transform.scaleY || 1)) / Math.max(srcDataH, maxY2)
-            : 1;
-        const offsetX = isCanvasSplit && sourceLayer ? sourceLayer.transform.x : 0;
-        const offsetY = isCanvasSplit && sourceLayer ? sourceLayer.transform.y : 0;
-
-        for (const item of items) {
-          const rawRec = item as unknown as Record<string, unknown>;
-          const bbox =
-            Array.isArray(item.bbox) && item.bbox.length >= 4
-              ? item.bbox.map((v) => Number(v))
-              : undefined;
-          const bx =
-            bbox && Number.isFinite(bbox[0]) ? Math.round(offsetX + bbox[0] * scaleX) : offsetX;
-          const by =
-            bbox && Number.isFinite(bbox[1]) ? Math.round(offsetY + bbox[1] * scaleY) : offsetY;
-          const bw =
-            bbox && Number.isFinite(bbox[2]) && bbox[2] > 0
-              ? Math.max(8, Math.round(bbox[2] * scaleX))
-              : 256;
-          const bh =
-            bbox && Number.isFinite(bbox[3]) && bbox[3] > 0
-              ? Math.max(8, Math.round(bbox[3] * scaleY))
-              : 256;
-
-          const rawB64 = stripDataUriPrefix(
-            String(item.rgbaB64 ?? item.rgba_b64 ?? rawRec.imageB64 ?? ''),
-          );
-          const dataUri = rawB64 ? toPngDataUri(rawB64) : undefined;
-          const svgMarkup =
-            typeof (rawRec.svgMarkup ?? rawRec.svg_markup) === 'string'
-              ? String(rawRec.svgMarkup ?? rawRec.svg_markup)
-              : '';
-          const fillHex =
-            typeof (rawRec.fillHex ?? rawRec.fill_hex) === 'string'
-              ? String(rawRec.fillHex ?? rawRec.fill_hex)
-              : undefined;
-          const fillMethod = item.fillMethod ?? item.fill_method;
-          const semanticRole = item.semanticRole ?? (typeof rawRec.semanticRole === 'string' ? rawRec.semanticRole : undefined);
-          const isVectorItem = item.type === 'vector' && Boolean(svgMarkup);
-
-          dispatchCommand({
-            actor: 'ai_agent',
-            commandId: 'layer.create',
-            params: {
-              type: isVectorItem ? 'vector' : item.type === 'text' ? 'text' : 'raster',
-              name: item.label || 'Ayrıştırılmış Katman',
-              semanticRole: semanticRole ?? fillMethod ?? 'decomposed',
-              x: bx,
-              y: by,
-              width: bw,
-              height: bh,
-              data: {
-                width: bw,
-                height: bh,
-                fillMethod,
-                bbox: [bx, by, bw, bh],
-                ...(isVectorItem
-                  ? {
-                      svgMarkup,
-                      fillHex: fillHex ?? '#E8B204',
-                      strokeHex: 'none',
-                    }
-                  : {}),
-                ...(item.type === 'text' ? { text: item.label || 'Metin', fontSize: Math.min(96, Math.max(18, Math.round(bh * 0.7))) } : {}),
-                ...(!isVectorItem && rawB64
-                  ? {
-                      imageB64: rawB64,
-                      rgbaB64: rawB64,
-                      dataUri,
-                      mimeType: 'image/png',
-                    }
-                  : {}),
-              },
-            },
-          });
-        }
-
-        if (isCanvasSplit && sourceLayer && items.length > 0) {
-          dispatchCommand({
-            actor: 'user',
-            commandId: 'layer.update',
-            params: {
-              layerId: sourceLayer.id,
-              visible: false,
-            },
-          });
-          showUndoToast(
-            `${items.length} parça/renk katmanına ayrıldı (orijinal katman yedekte gizlendi)`,
-          );
-        }
+        applyDecomposedLayers(items, isCanvasSplit);
       } catch (err) {
         setDecomposeError(
           err instanceof Error ? err.message : 'Katman ayrıştırma başarısız oldu.',
@@ -1831,7 +1847,46 @@ export function App() {
         setDecomposeProcessing(false);
       }
     },
-    [activeDecomposeSourceLayer, dispatchCommand, projectId, showUndoToast],
+    [applyDecomposedLayers, projectId],
+  );
+
+  const handleDetectObjectsForModal = useCallback(
+    async (imagePngB64: string): Promise<DetectedSemanticObject[]> => {
+      const res = await apiClient.visionDetectObjects({
+        projectId,
+        imagePngB64,
+        granularity: 'detailed',
+      });
+      return (res.objects ?? []) as unknown as DetectedSemanticObject[];
+    },
+    [projectId],
+  );
+
+  const handleDecomposeDetectedObjects = useCallback(
+    async (req: LayerDecomposeDetectedRequest) => {
+      setDecomposeProcessing(true);
+      setDecomposeError(null);
+      try {
+        const payloadItems = req.objects.map((obj) => ({
+          ...obj,
+          vectorize: req.vectorize,
+        }));
+        const res = await apiClient.visionDecompose({
+          projectId,
+          imagePngB64: req.imagePngB64,
+          selectedItems: payloadItems,
+        });
+        const items = res.layers as unknown as DecomposePreviewLayer[];
+        applyDecomposedLayers(items, Boolean(activeDecomposeSourceLayer));
+      } catch (err) {
+        setDecomposeError(
+          err instanceof Error ? err.message : 'Seçili nesneler katmanlara ayrılamadı.',
+        );
+      } finally {
+        setDecomposeProcessing(false);
+      }
+    },
+    [activeDecomposeSourceLayer, applyDecomposedLayers, projectId],
   );
 
   // AI Relight: extractLayerImageB64 -> visionRelight -> relightedPngB64'ü imageB64 & dataUri'ye yaz (Gap 15)
@@ -3300,6 +3355,8 @@ export function App() {
         isOpen={decomposeOpen}
         onClose={() => setDecomposeOpen(false)}
         onDecompose={handleDecomposeImage}
+        onDetectObjects={handleDetectObjectsForModal}
+        onDecomposeDetected={handleDecomposeDetectedObjects}
         isProcessing={decomposeProcessing}
         previewLayers={decomposeLayers}
         initialImagePngB64={activeDecomposeInitialB64}

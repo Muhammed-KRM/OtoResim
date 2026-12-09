@@ -31,10 +31,30 @@ export interface LayerDecomposeRequest {
   selectedItems: DecomposeCandidateLabel[];
 }
 
+export interface DetectedSemanticObject {
+  id: string;
+  label: string;
+  kind: string;
+  shape_hint?: string;
+  bbox: readonly [number, number, number, number];
+  box_2d?: readonly [number, number, number, number];
+  positive_points_xy?: ReadonlyArray<readonly [number, number]>;
+  parent_id?: string | null;
+  z_order?: number;
+}
+
+export interface LayerDecomposeDetectedRequest {
+  imagePngB64: string;
+  objects: DetectedSemanticObject[];
+  vectorize: boolean;
+}
+
 export interface LayerDecomposeModalProps {
   isOpen: boolean;
   onClose: () => void;
   onDecompose: (payload: LayerDecomposeRequest) => void | Promise<void>;
+  onDetectObjects?: (imagePngB64: string) => Promise<DetectedSemanticObject[]>;
+  onDecomposeDetected?: (payload: LayerDecomposeDetectedRequest) => void | Promise<void>;
   isProcessing?: boolean;
   previewLayers?: readonly DecomposePreviewLayer[];
   initialImagePngB64?: string | null;
@@ -52,15 +72,15 @@ interface CandidateOption {
 export const DECOMPOSE_CANDIDATE_OPTIONS: readonly CandidateOption[] = [
   {
     id: 'logo_vector_parts',
-    title: 'Vektörel Parçalara Ayır (SVG — Çerçeve, Göz, Kenar, Ayak Ayrı Vektör)',
+    title: 'Vektörel Parçalara Ayır (VLM + SAM 2.1 + VTracer Çok Renkli SVG)',
     description:
-      'Her kapalı bölgeyi ve renk yüzeyini sonsuz ölçeklenebilir, rengi değiştirilebilir ayrı SVG vektör katmanına dönüştürür (düz kesik veya siyah boşluk bırakmaz)',
+      'Yapay zekâ önce objeleri (bukalemun, masa, dış çerçeve, yazı) belirler, SAM 2.1 tek parça keser, VTracer her objeyi çok renkli düzenlenebilir SVG yapar',
   },
   {
     id: 'logo_parts',
-    title: 'Detaylı Piksel Parçalarına Ayır (Kontur & Yüzey Bölgeleme)',
+    title: 'Akıllı Obje & Parça Piksel Katmanları (VLM + SAM 2.1 · Önerilen)',
     description:
-      'Orijinal dokuyu koruyarak dış çerçeve, göz, figür, masa kenarları, ayaklar ve tam dolu arka plakayı ayrı katmanlara ayırır',
+      'Aynı objenin gölgelerini konfeti gibi dağıtmadan bukalemun, çerçeve, göz, masa kenarı, yazı ve hayaletsiz arka plakayı tam parça ayırır',
   },
   {
     id: 'text',
@@ -100,6 +120,8 @@ export function LayerDecomposeModal({
   isOpen,
   onClose,
   onDecompose,
+  onDetectObjects,
+  onDecomposeDetected,
   isProcessing = false,
   previewLayers = [],
   initialImagePngB64 = null,
@@ -114,6 +136,9 @@ export function LayerDecomposeModal({
   const [fileName, setFileName] = useState<string>(sourceLayerName || '');
   const [pasteInput, setPasteInput] = useState<string>('');
   const [localError, setLocalError] = useState<string | null>(null);
+  const [isDetecting, setIsDetecting] = useState<boolean>(false);
+  const [detectedObjects, setDetectedObjects] = useState<DetectedSemanticObject[]>([]);
+  const [selectedDetectedIds, setSelectedDetectedIds] = useState<Record<string, boolean>>({});
   const [selectedLabels, setSelectedLabels] = useState<Record<DecomposeCandidateLabel, boolean>>({
     logo_vector_parts: false,
     logo_parts: defaultLogoPartsMode,
@@ -125,6 +150,8 @@ export function LayerDecomposeModal({
   useEffect(() => {
     if (initialImagePngB64) {
       setImagePngB64(stripDataUriPrefix(initialImagePngB64));
+      setDetectedObjects([]);
+      setSelectedDetectedIds({});
     }
     if (sourceLayerName) {
       setFileName(sourceLayerName);
@@ -263,9 +290,43 @@ export function LayerDecomposeModal({
     });
   };
 
+  const selectedDetectedList = detectedObjects.filter((obj) => selectedDetectedIds[obj.id]);
+  const useCustomDetected = detectedObjects.length > 0 && selectedDetectedList.length > 0;
+
+  const handleDetectClick = async () => {
+    if (!imagePngB64 || !onDetectObjects) return;
+    setLocalError(null);
+    setIsDetecting(true);
+    try {
+      const found = await onDetectObjects(imagePngB64);
+      setDetectedObjects(found);
+      const nextSel: Record<string, boolean> = {};
+      for (const obj of found) {
+        nextSel[obj.id] = true;
+      }
+      setSelectedDetectedIds(nextSel);
+      if (found.length === 0) {
+        setLocalError('Otomatik nesne tespit edilemedi; yine de standart ayırma çalıştırabilirsiniz.');
+      }
+    } catch (err) {
+      setLocalError(err instanceof Error ? err.message : 'Nesne tespiti başarısız oldu.');
+    } finally {
+      setIsDetecting(false);
+    }
+  };
+
   const handleDecomposeClick = () => {
     if (!imagePngB64) {
       setLocalError('Katmanlara ayırmak için önce bir fotoğraf yükleyin veya yapıştırın.');
+      return;
+    }
+    if (useCustomDetected && onDecomposeDetected) {
+      setLocalError(null);
+      void onDecomposeDetected({
+        imagePngB64,
+        objects: selectedDetectedList,
+        vectorize: Boolean(selectedLabels.logo_vector_parts),
+      });
       return;
     }
     if (selectedItems.length === 0) {
@@ -280,7 +341,11 @@ export function LayerDecomposeModal({
   };
 
   const activeError = errorMessage || localError;
-  const canSubmit = Boolean(imagePngB64) && selectedItems.length > 0 && !isProcessing;
+  const canSubmit =
+    Boolean(imagePngB64) &&
+    (useCustomDetected || selectedItems.length > 0) &&
+    !isProcessing &&
+    !isDetecting;
 
   return (
     <div
@@ -439,12 +504,92 @@ export function LayerDecomposeModal({
             )}
           </div>
 
-          {/* Aday Katman Etiketleri */}
+          {/* Aday Katman Etiketleri & AI Nesne Tespiti */}
           <div className="diag-card" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-            <div className="prop-label">
+            <div className="prop-label" style={{ alignItems: 'center' }}>
               <span>Ayrıştırılacak Aday Katmanlar</span>
-              <span>{selectedItems.length} seçili</span>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                {onDetectObjects && imagePngB64 && (
+                  <button
+                    type="button"
+                    className="studio-btn"
+                    style={{ height: 24, padding: '0 8px', fontSize: 11 }}
+                    disabled={isProcessing || isDetecting}
+                    onClick={() => {
+                      void handleDetectClick();
+                    }}
+                  >
+                    {isDetecting ? <Loader2 size={12} /> : <Sparkles size={12} />}
+                    <span>
+                      {isDetecting
+                        ? 'Nesneler Taranıyor...'
+                        : 'AI ile Nesneleri Tespit Et (Önizle & Seç)'}
+                    </span>
+                  </button>
+                )}
+                <span>{useCustomDetected ? `${selectedDetectedList.length} nesne` : `${selectedItems.length} seçili`}</span>
+              </div>
             </div>
+
+            {detectedObjects.length > 0 && (
+              <div
+                role="group"
+                aria-label="Tespit Edilen Nesneler ve Parçalar"
+                style={{
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 4,
+                  padding: 8,
+                  borderRadius: 'var(--studio-radius-sm)',
+                  background: 'var(--studio-bg-surface)',
+                  border: '1px solid var(--studio-accent-blue)',
+                  maxHeight: 190,
+                  overflowY: 'auto',
+                }}
+              >
+                <div style={{ fontSize: 11, fontWeight: 600, color: '#93c5fd', marginBottom: 2 }}>
+                  AI Tarafından Tespit Edilen Nesneler (İstemek İstediklerinizi Seçin):
+                </div>
+                {detectedObjects.map((obj) => {
+                  const isObjChecked = Boolean(selectedDetectedIds[obj.id]);
+                  return (
+                    <label
+                      key={obj.id}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 8,
+                        padding: '4px 6px',
+                        borderRadius: 4,
+                        background: isObjChecked ? 'rgba(59, 130, 246, 0.14)' : 'transparent',
+                        cursor: 'pointer',
+                        fontSize: 12,
+                      }}
+                    >
+                      <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                        <input
+                          type="checkbox"
+                          checked={isObjChecked}
+                          aria-label={obj.label}
+                          onChange={() =>
+                            setSelectedDetectedIds((prev) => ({
+                              ...prev,
+                              [obj.id]: !prev[obj.id],
+                            }))
+                          }
+                          style={{ accentColor: 'var(--studio-accent-blue)' }}
+                        />
+                        <span>{obj.label}</span>
+                      </span>
+                      <span className="studio-badge" style={{ height: 18, fontSize: 10 }}>
+                        {obj.kind}
+                      </span>
+                    </label>
+                  );
+                })}
+              </div>
+            )}
 
             <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
               {DECOMPOSE_CANDIDATE_OPTIONS.map((option) => {

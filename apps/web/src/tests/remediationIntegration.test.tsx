@@ -1166,4 +1166,133 @@ describe('OtoResim Remediation R1–R6 End-to-End Integration Suite', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Özellikler panelini genişlet' }));
     expect(screen.getByLabelText('Özellikler Paneli')).toBeInTheDocument();
   });
+
+  it('detects semantic objects interactively in LayerDecomposeModal and decomposes only checked objects', async () => {
+    const sampleB64 = buildTestPngB64(32, 32);
+    useStudioStore.getState().dispatchCommand({
+      actor: 'ai_agent',
+      commandId: 'layer.create',
+      params: {
+        layerId: 'logo-detect-src',
+        name: 'Tespit Kaynağı',
+        type: 'raster',
+        semanticRole: 'subject',
+        x: 100,
+        y: 80,
+        width: 400,
+        height: 400,
+        data: {
+          width: 400,
+          height: 400,
+          imageB64: sampleB64,
+          dataUri: `data:image/png;base64,${sampleB64}`,
+          mimeType: 'image/png',
+        },
+      },
+    });
+
+    const decomposeBodies: Array<Record<string, unknown>> = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation(async (url: string, init?: RequestInit) => {
+        const u = String(url);
+        if (u.includes('/vision/detect-objects')) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              objects: [
+                {
+                  id: 'obj_cham',
+                  label: 'Bukalemun Figürü',
+                  kind: 'graphic_object',
+                  bbox: [60, 40, 200, 120],
+                  box_2d: [100, 150, 400, 650],
+                  positive_points_xy: [[160, 100]],
+                  z_order: 3,
+                },
+                {
+                  id: 'obj_hex',
+                  label: 'Dış Çerçeve',
+                  kind: 'hollow_frame',
+                  bbox: [10, 10, 380, 380],
+                  box_2d: [25, 25, 975, 975],
+                  positive_points_xy: [[20, 200]],
+                  z_order: 2,
+                },
+              ],
+              modelUsed: 'gemini-4-neon-medium',
+              sam2Available: true,
+              correlationId: 'cid-detect-1',
+            }),
+          };
+        }
+        if (u.includes('/vision/decompose')) {
+          if (typeof init?.body === 'string') {
+            decomposeBodies.push(JSON.parse(init.body) as Record<string, unknown>);
+          }
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              layers: [
+                {
+                  id: 'obj_cham',
+                  type: 'vector',
+                  label: 'Bukalemun Figürü',
+                  semanticRole: 'subject',
+                  bbox: [60, 40, 200, 120],
+                  svgMarkup:
+                    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 120"><path fill-rule="evenodd" d="M 0 0 L 200 0 L 200 120 L 0 120 Z"/></svg>',
+                  fillHex: '#F5C722',
+                  rgbaB64: sampleB64,
+                },
+              ],
+              backgroundPngB64: sampleB64,
+              correlationId: 'cid-decomp-det',
+            }),
+          };
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            status: 'ok',
+            database: 'postgresql',
+            dbConnected: true,
+            proxyReachable: true,
+          }),
+        };
+      }),
+    );
+
+    render(<App />);
+    fireEvent.click(screen.getByRole('button', { name: /Katmanlara Ayır/i }));
+    const dialog = await screen.findByRole('dialog', {
+      name: /Akıllı Katman Ayırma/i,
+    });
+
+    fireEvent.click(within(dialog).getByRole('button', { name: /AI ile Nesneleri Tespit Et/i }));
+    const group = await within(dialog).findByRole('group', {
+      name: 'Tespit Edilen Nesneler ve Parçalar',
+    });
+    expect(within(group).getByLabelText('Bukalemun Figürü')).toBeChecked();
+    expect(within(group).getByLabelText('Dış Çerçeve')).toBeChecked();
+
+    fireEvent.click(within(group).getByLabelText('Dış Çerçeve'));
+    fireEvent.click(within(dialog).getByLabelText(/Vektörel Parçalara Ayır/i));
+    fireEvent.click(within(dialog).getByRole('button', { name: /Katmanlara Ayır/i }));
+
+    await waitFor(() => {
+      expect(decomposeBodies).toHaveLength(1);
+      const sentItems = decomposeBodies[0].selectedItems as Array<Record<string, unknown>>;
+      expect(sentItems).toHaveLength(1);
+      expect(sentItems[0].id).toBe('obj_cham');
+      expect(sentItems[0].vectorize).toBe(true);
+      const created = useStudioStore
+        .getState()
+        .document.layers.find((l) => l.name === 'Bukalemun Figürü');
+      expect(created?.type).toBe('vector');
+    });
+  });
 });

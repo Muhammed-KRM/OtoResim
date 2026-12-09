@@ -201,6 +201,19 @@ interface ParsedSvgPathSpec {
   fillRule?: 'evenodd';
   stroke?: string;
   strokeWidth?: number;
+  translateX?: number;
+  translateY?: number;
+}
+
+function extractTranslateOffset(tag: string): { tx?: number; ty?: number } {
+  const tr = extractAttr(tag, 'transform');
+  if (!tr) return {};
+  const m = tr.match(/translate\(\s*([-+0-9.eE]+)(?:[\s,]+([-+0-9.eE]+))?\s*\)/i);
+  if (!m) return {};
+  const tx = Number(m[1]);
+  const ty = Number(m[2] ?? 0);
+  if (!Number.isFinite(tx) || !Number.isFinite(ty)) return {};
+  return { tx, ty };
 }
 
 function extractSvgViewBoxSize(data: Record<string, unknown>): { width: number; height: number } | null {
@@ -248,12 +261,15 @@ function extractSvgPathSpecs(data: Record<string, unknown>): ParsedSvgPathSpec[]
     const d = extractAttr(tag, 'd');
     if (d) {
       const sw = Number(extractAttr(tag, 'stroke-width'));
+      const { tx, ty } = extractTranslateOffset(tag);
       specs.push({
         d,
         fill: extractAttr(tag, 'fill'),
         fillRule: extractAttr(tag, 'fill-rule') === 'evenodd' ? 'evenodd' : undefined,
         stroke: extractAttr(tag, 'stroke'),
         strokeWidth: Number.isFinite(sw) && sw > 0 ? sw : undefined,
+        translateX: tx,
+        translateY: ty,
       });
     }
   }
@@ -288,12 +304,15 @@ function extractSvgPathSpecs(data: Record<string, unknown>): ParsedSvgPathSpec[]
     if (Number.isFinite(r) && r > 0) {
       const d = `M ${cx - r} ${cy} A ${r} ${r} 0 1 0 ${cx + r} ${cy} A ${r} ${r} 0 1 0 ${cx - r} ${cy} Z`;
       const sw = Number(extractAttr(tag, 'stroke-width'));
+      const { tx, ty } = extractTranslateOffset(tag);
       specs.push({
         d,
         fill: extractAttr(tag, 'fill'),
         fillRule: extractAttr(tag, 'fill-rule') === 'evenodd' ? 'evenodd' : undefined,
         stroke: extractAttr(tag, 'stroke'),
         strokeWidth: Number.isFinite(sw) && sw > 0 ? sw : undefined,
+        translateX: tx,
+        translateY: ty,
       });
     }
   }
@@ -307,12 +326,15 @@ function extractSvgPathSpecs(data: Record<string, unknown>): ParsedSvgPathSpec[]
     if (w > 0 && h > 0) {
       const d = `M ${x} ${y} H ${x + w} V ${y + h} H ${x} Z`;
       const sw = Number(extractAttr(tag, 'stroke-width'));
+      const { tx, ty } = extractTranslateOffset(tag);
       specs.push({
         d,
         fill: extractAttr(tag, 'fill'),
         fillRule: extractAttr(tag, 'fill-rule') === 'evenodd' ? 'evenodd' : undefined,
         stroke: extractAttr(tag, 'stroke'),
         strokeWidth: Number.isFinite(sw) && sw > 0 ? sw : undefined,
+        translateX: tx,
+        translateY: ty,
       });
     }
   }
@@ -1019,6 +1041,15 @@ export class SkiaRenderer {
             skPath.setFillType?.(ck.FillType.EvenOdd);
           }
 
+          const hasTranslate = Boolean(
+            (spec.translateX && Math.abs(spec.translateX) > 1e-4) ||
+              (spec.translateY && Math.abs(spec.translateY) > 1e-4),
+          );
+          if (hasTranslate) {
+            canvas.save?.();
+            canvas.translate?.(spec.translateX ?? 0, spec.translateY ?? 0);
+          }
+
           const resolvedFill = spec.fill ?? (typeof data.fillHex === 'string' ? data.fillHex : undefined);
           if (resolvedFill !== 'none') {
             if (resolvedFill && resolvedFill.startsWith('#')) {
@@ -1043,6 +1074,9 @@ export class SkiaRenderer {
           if (strokeColor && strokeWidth > 0) {
             const strokePaint = createSkiaStrokePaint(ck, strokeColor, strokeWidth, opacity, disposables);
             canvas.drawPath?.(skPath, strokePaint);
+          }
+          if (hasTranslate) {
+            canvas.restore?.();
           }
         }
         if (needsSvgScale) {
@@ -1594,6 +1628,14 @@ export class SkiaRenderer {
         }
         for (const spec of svgSpecs) {
           const path2d = new Path2D(spec.d);
+          const hasTranslate = Boolean(
+            (spec.translateX && Math.abs(spec.translateX) > 1e-4) ||
+              (spec.translateY && Math.abs(spec.translateY) > 1e-4),
+          );
+          if (hasTranslate) {
+            ctx.save();
+            ctx.translate(spec.translateX ?? 0, spec.translateY ?? 0);
+          }
           const resolvedFill = spec.fill ?? (typeof data.fillHex === 'string' ? data.fillHex : undefined);
           if (resolvedFill !== 'none') {
             if (resolvedFill && resolvedFill.startsWith('#')) {
@@ -1613,6 +1655,9 @@ export class SkiaRenderer {
             ctx.strokeStyle = strokeColor;
             ctx.lineWidth = spec.strokeWidth ?? layer.styles?.stroke?.width ?? 2;
             ctx.stroke(path2d);
+          }
+          if (hasTranslate) {
+            ctx.restore();
           }
         }
         if (needsSvgScale) {

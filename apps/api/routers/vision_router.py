@@ -104,6 +104,23 @@ class DecomposeResponse(BaseModel):
     correlationId: str
 
 
+class DetectObjectsRequest(BaseModel):
+    """VLM anlamsal obje ve alt-parca tespiti istegi semasi."""
+
+    projectId: str = Field(..., min_length=1, max_length=128)
+    imagePngB64: str = Field(..., min_length=1)
+    granularity: Literal["standard", "detailed"] = "detailed"
+
+
+class DetectObjectsResponse(BaseModel):
+    """VLM tarafindan tespit edilen obje ve alt-parca haritasi."""
+
+    objects: list[dict[str, Any]]
+    modelUsed: str
+    sam2Available: bool
+    correlationId: str
+
+
 class RegionInpaintRequest(BaseModel):
     """Q bolge araci icin 1.6x baglamsal AI/deterministik inpaint istegi semasi."""
 
@@ -478,6 +495,45 @@ async def relight_layer(
         relightedPngB64=relighted_b64,
         rimColorHex=rim_color_hex,
         mode=payload.mode,
+        correlationId=get_correlation_id(),
+    )
+
+
+@router.post("/detect-objects", response_model=DetectObjectsResponse)
+async def detect_objects_endpoint(
+    payload: DetectObjectsRequest,
+    proxy_client: AntigravityProxyClient = Depends(get_proxy_client),
+) -> DetectObjectsResponse:
+    """VLM ile gorseldeki tum objeleri ve ayrilabilir parcalari tespit eder."""
+    from api.vision.sam2_segmenter import get_sam2_segmenter
+    from api.vision.vlm_object_planner import plan_semantic_objects
+
+    image_rgba = _decode_b64_image(payload.imagePngB64, mode="RGBA")
+    plan = await plan_semantic_objects(
+        image_rgba,
+        proxy_client,
+        granularity=payload.granularity,
+    )
+    objects_out: list[dict[str, Any]] = []
+    for obj in plan.get("objects", []):
+        objects_out.append(
+            {
+                "id": obj["id"],
+                "label": obj["label"],
+                "kind": obj["kind"],
+                "shape_hint": obj.get("shape_hint", "organic"),
+                "bbox": obj["bbox"],
+                "box_2d": obj["box_2d"],
+                "positive_points_xy": obj["positive_points_xy"],
+                "parent_id": obj.get("parent_id"),
+                "z_order": obj["z_order"],
+            }
+        )
+
+    return DetectObjectsResponse(
+        objects=objects_out,
+        modelUsed=str(plan.get("modelUsed") or "deterministic-fallback"),
+        sam2Available=get_sam2_segmenter(allow_download=False).is_available(),
         correlationId=get_correlation_id(),
     )
 

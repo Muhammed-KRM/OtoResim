@@ -24,6 +24,14 @@ from api.vision.deterministic_fill import (
     compute_hole_complexity,
     fill_background_hole,
 )
+from api.vision.sam2_segmenter import (
+    Sam2EncodedImage,
+    Sam2OnnxSegmenter,
+    fallback_box_grabcut_mask,
+    get_sam2_segmenter,
+)
+from api.vision.svg_vectorizer import vectorize_rgba_object_to_svg
+from api.vision.vlm_object_planner import normalize_planned_objects, plan_semantic_objects
 
 _Z_ORDER_SYSTEM_PROMPT = (
     "Sen OtoResim sahne katman siralama planlayicisisin. "
@@ -726,11 +734,425 @@ class LayerDecomposer:
         log_repo: LogRepository | None = None,
         complexity_threshold: float = DEFAULT_COMPLEXITY_THRESHOLD,
         ai_fill_fn: Callable[..., np.ndarray] | None = None,
+        segmenter: Sam2OnnxSegmenter | None = None,
     ) -> None:
         self._proxy_client = proxy_client
         self._log_repo = log_repo
         self._complexity_threshold = complexity_threshold
         self._ai_fill_fn = ai_fill_fn
+        self._segmenter = segmenter
+
+    @staticmethod
+    def _build_spotless_backing_plate(
+        image_rgba: np.ndarray,
+        fg_mask: np.ndarray,
+        plate_obj: dict[str, Any],
+        other_objs: list[dict[str, Any]],
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray | None, str]:
+        """Zemin rozet plakasini hayalet iz olmadan duz poligon + saf renkle tamamlar."""
+        img_h, img_w = image_rgba.shape[:2]
+        rgb = image_rgba[:, :, :3]
+        lab = cv2.cvtColor(rgb, cv2.COLOR_RGB2LAB).astype(np.float32)
+
+        bx, by, bw, bh = plate_obj["bbox"]
+        box_mask = np.zeros((img_h, img_w), dtype=bool)
+        box_mask[by : by + bh, bx : bx + bw] = True
+
+        # Plaka rengini pozitif noktalardan ve ic objelerin disindaki kenar bolgesinden ornekle
+        inner_excl = np.zeros((img_h, img_w), dtype=bool)
+        for other in other_objs:
+            if other.get("kind") in ("graphic_object", "sub_part"):
+                ox, oy, ow, oh = other["bbox"]
+                ix1 = ox + int(ow * 0.15)
+                iy1 = oy + int(oh * 0.15)
+                ix2 = max(ix1 + 1, ox + int(ow * 0.85))
+                iy2 = max(iy1 + 1, oy + int(oh * 0.85))
+                inner_excl[iy1:iy2, ix1:ix2] = True
+
+        sample_rgbs: list[np.ndarray] = []
+        sample_labs: list[np.ndarray] = []
+        for px, py in plate_obj.get("positive_points_xy") or []:
+            ix = max(0, min(img_w - 1, int(round(px))))
+            iy = max(0, min(img_h - 1, int(round(py))))
+            y1, y2 = max(0, iy - 3), min(img_h, iy + 4)
+            x1, x2 = max(0, ix - 3), min(img_w, ix + 4)
+            patch_fg = fg_mask[y1:y2, x1:x2]
+            if np.any(patch_fg):
+                sample_rgbs.append(rgb[y1:y2, x1:x2][patch_fg])
+                sample_labs.append(lab[y1:y2, x1:x2][patch_fg])
+
+        margin_fg = fg_mask & box_mask & (~inner_excl)
+        if np.any(margin_fg):
+            m_labs = lab[margin_fg]
+            m_rgbs = rgb[margin_fg]
+            darkest_thresh = float(np.percentile(m_labs[:, 0], 35)) + 6.0
+            dark_sel = m_labs[:, 0] <= max(46.0, darkest_thresh)
+            if np.any(dark_sel):
+                sample_rgbs.append(m_rgbs[dark_sel])
+                sample_labs.append(m_labs[dark_sel])
+
+        if sample_labs:
+            all_labs = np.concatenate(sample_labs, axis=0)
+            all_rgbs = np.concatenate(sample_rgbs, axis=0)
+            med_lab = np.median(all_labs, axis=0)
+            med_rgb = np.median(all_rgbs, axis=0).astype(np.uint8)
+        else:
+            cand = fg_mask & box_mask
+            med_lab = np.median(lab[cand], axis=0) if np.any(cand) else np.array([15, 130, 130])
+            med_rgb = (
+                np.median(rgb[cand], axis=0).astype(np.uint8)
+                if np.any(cand)
+                else np.array([36, 22, 13], dtype=np.uint8)
+            )
+
+        plate_dist = np.linalg.norm(lab - med_lab, axis=2)
+        plate_color_mask = fg_mask & box_mask & (plate_dist < 22.0)
+
+        plate_u8 = np.where(plate_color_mask, 255, 0).astype(np.uint8)
+        cnts, _ = cv2.findContours(plate_u8, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        if cnts:
+            lc = max(cnts, key=cv2.contourArea)
+            hull = cv2.convexHull(lc)
+            peri = cv2.arcLength(hull, True)
+            poly = cv2.approxPolyDP(hull, max(2.0, 0.02 * peri), True).reshape(-1, 2)
+        else:
+            poly = np.array(
+                [[bx, by], [bx + bw, by], [bx + bw, by + bh], [bx, by + bh]],
+                dtype=np.int32,
+            )
+
+        filled_mask_u8 = np.zeros((img_h, img_w), dtype=np.uint8)
+        cv2.drawContours(filled_mask_u8, [poly], -1, 255, thickness=-1)
+        filled_mask = filled_mask_u8 > 0
+
+        # Saf tekduze renkle hayaletsiz tam dolgu plaka RGBA uret
+        override_rgba = np.zeros((img_h, img_w, 4), dtype=np.uint8)
+        override_rgba[filled_mask, :3] = med_rgb
+        override_rgba[filled_mask, 3] = 255
+        plate_hex = f"#{int(med_rgb[0]):02X}{int(med_rgb[1]):02X}{int(med_rgb[2]):02X}"
+
+        tight = _compute_tight_bbox(filled_mask) or (bx, by, bw, bh)
+        local_poly = poly.astype(np.float32) - np.array([tight[0], tight[1]], dtype=np.float32)
+        return filled_mask, plate_color_mask, override_rgba, local_poly, plate_hex
+
+    async def decompose_semantic_objects(
+        self,
+        image_rgba: np.ndarray,
+        *,
+        planned_objects: list[dict[str, Any]] | None = None,
+        vectorize: bool = False,
+    ) -> dict[str, Any]:
+        """VLM + SAM 2.1 ONNX + VTracer ile obje/parca bazli ve hayaletsiz ayristirma yapar."""
+        img_h, img_w = image_rgba.shape[:2]
+        rgb = image_rgba[:, :, :3]
+
+        if planned_objects is not None:
+            from api.vision.vlm_object_planner import strip_opaque_outer_canvas
+
+            fg_mask = strip_opaque_outer_canvas(image_rgba)
+            objects = normalize_planned_objects(planned_objects, img_w, img_h, fg_mask)
+            planner_model = "user-selected-objects"
+        else:
+            plan_res = await plan_semantic_objects(image_rgba, self._proxy_client)
+            objects = plan_res["objects"]
+            planner_model = str(plan_res.get("modelUsed") or "deterministic-fallback")
+            fg_mask = plan_res["fg_mask"]
+
+        if not objects:
+            return {"layers": [], "planner_model": planner_model, "sam2_used": False}
+
+        # 1. Backing plate varsa tespit et ve hayaletsiz duz zemin + saf plaka maskesi olustur
+        plate_objs = [o for o in objects if o.get("kind") == "backing_plate"]
+        non_plate_objs = [o for o in objects if o.get("kind") != "backing_plate"]
+
+        plate_color_union = np.zeros((img_h, img_w), dtype=bool)
+        plate_inner_filled = np.zeros((img_h, img_w), dtype=bool)
+        prepared_layers: list[dict[str, Any]] = []
+
+        for p_obj in plate_objs:
+            filled_m, p_color_m, over_rgba, local_poly, p_hex = self._build_spotless_backing_plate(
+                image_rgba, fg_mask, p_obj, non_plate_objs
+            )
+            plate_color_union |= p_color_m
+            plate_inner_filled |= filled_m
+            pbbox = _compute_tight_bbox(filled_m) or tuple(p_obj["bbox"])
+            prepared_layers.append(
+                {
+                    "id": p_obj["id"],
+                    "kind": "backing_plate",
+                    "type": "vector" if vectorize else "foreground_object",
+                    "label": p_obj["label"],
+                    "semanticRole": "backing_plate",
+                    "bbox": tuple(int(v) for v in pbbox),
+                    "area": int(np.sum(filled_m)),
+                    "mask": filled_m,
+                    "override_rgba": over_rgba,
+                    "local_poly": local_poly,
+                    "fillHex": p_hex,
+                    "explicit_z": int(p_obj.get("z_order") or 1),
+                    "parent_id": None,
+                }
+            )
+
+        non_plate_fg = fg_mask & (~plate_color_union)
+
+        # 2. SAM 2.1 ONNX ile her on-plan objeyi kendi sinirlari icinde butun olarak kes
+        segmenter = self._segmenter or get_sam2_segmenter()
+        encoded_sam: Sam2EncodedImage | None = None
+        if non_plate_objs:
+            encoded_sam = segmenter.encode_rgb(rgb)
+        sam2_used = encoded_sam is not None
+
+        raw_fg_masks: dict[str, np.ndarray] = {}
+        for obj in non_plate_objs:
+            oid = obj["id"]
+            kind = obj["kind"]
+            bx, by, bw, bh = obj["bbox"]
+            pad = 4 if kind != "text_block" else 2
+            x1 = max(0, bx - pad)
+            y1 = max(0, by - pad)
+            x2 = min(img_w, bx + bw + pad)
+            y2 = min(img_h, by + bh + pad)
+            box_mask = np.zeros((img_h, img_w), dtype=bool)
+            box_mask[y1:y2, x1:x2] = True
+
+            if kind == "text_block":
+                raw_fg_masks[oid] = non_plate_fg & box_mask
+                continue
+
+            pos_pts = [(float(p[0]), float(p[1])) for p in obj.get("positive_points_xy") or []]
+            neg_pts: list[tuple[float, float]] = []
+
+            parent_id = obj.get("parent_id")
+            for other in non_plate_objs:
+                if other["id"] == oid or other["id"] == parent_id:
+                    continue
+                if other.get("parent_id") == oid:
+                    continue
+                for op in other.get("positive_points_xy") or []:
+                    if all(((op[0] - pp[0]) ** 2 + (op[1] - pp[1]) ** 2) >= 64.0 for pp in pos_pts):
+                        neg_pts.append((float(op[0]), float(op[1])))
+
+            if kind == "hollow_frame":
+                cx_f, cy_f = x1 + (x2 - x1) / 2.0, y1 + (y2 - y1) / 2.0
+                neg_pts.append((cx_f, cy_f))
+            else:
+                for nx, ny in (
+                    (max(0, x1 - 4), max(0, y1 - 4)),
+                    (min(img_w - 1, x2 + 4), min(img_h - 1, y2 + 4)),
+                ):
+                    if not fg_mask[ny, nx]:
+                        neg_pts.append((float(nx), float(ny)))
+
+            if encoded_sam is not None:
+                pred_mask, _ = segmenter.predict_mask(
+                    encoded_sam,
+                    box_xyxy=(x1, y1, x2, y2),
+                    positive_points_xy=pos_pts,
+                    negative_points_xy=neg_pts[:10],
+                )
+            else:
+                pred_mask = fallback_box_grabcut_mask(
+                    rgb,
+                    non_plate_fg if np.any(non_plate_fg) else fg_mask,
+                    (x1, y1, x2, y2),
+                    positive_points_xy=pos_pts,
+                    negative_points_xy=neg_pts[:10],
+                )
+
+            obj_mask = pred_mask & box_mask & (non_plate_fg if kind == "hollow_frame" else fg_mask)
+            if kind == "hollow_frame":
+                if np.any(plate_inner_filled):
+                    eroded_inner = (
+                        cv2.erode(
+                            np.where(plate_inner_filled, 255, 0).astype(np.uint8),
+                            np.ones((5, 5), dtype=np.uint8),
+                        )
+                        > 0
+                    )
+                    obj_mask = obj_mask & (~eroded_inner)
+                obj_mask = obj_mask & non_plate_fg
+            else:
+                obj_mask = obj_mask & (~plate_color_union)
+                cand_in_box = non_plate_fg & box_mask
+                if int(np.sum(obj_mask)) < max(16, int(0.08 * int(np.sum(cand_in_box)))):
+                    obj_mask = cand_in_box
+
+            raw_fg_masks[oid] = obj_mask
+
+        # 3. Önden arkaya cakisma cozumleme (sub_part ustte kalir, kardes objeler cakismaz)
+        ordered_fg = sorted(non_plate_objs, key=lambda o: -int(o.get("z_order") or 0))
+        claimed_by_sibling = np.zeros((img_h, img_w), dtype=bool)
+        resolved_masks: dict[str, np.ndarray] = {}
+        parent_inpaint_holes: dict[str, np.ndarray] = {}
+
+        for obj in ordered_fg:
+            oid = obj["id"]
+            kind = obj["kind"]
+            m = raw_fg_masks.get(oid, np.zeros((img_h, img_w), dtype=bool)).copy()
+            parent_id = obj.get("parent_id")
+
+            m = m & (~claimed_by_sibling)
+            if not np.any(m):
+                continue
+
+            if kind == "sub_part" and parent_id and parent_id in raw_fg_masks:
+                existing_holes = parent_inpaint_holes.get(parent_id)
+                parent_inpaint_holes[parent_id] = (
+                    m if existing_holes is None else (existing_holes | m)
+                )
+            resolved_masks[oid] = m
+            claimed_by_sibling |= m
+
+        # Kutu icinde sahipsiz kalan kenar/kontur piksellerini en yakin objeye bagla
+        if resolved_masks:
+            union_claimed = np.zeros((img_h, img_w), dtype=bool)
+            owner_id_map = np.zeros((img_h, img_w), dtype=np.int32)
+            id_to_oid: dict[int, str] = {}
+            for idx_o, obj in enumerate(non_plate_objs, start=1):
+                oid = obj["id"]
+                if oid not in resolved_masks or obj.get("kind") == "hollow_frame":
+                    continue
+                id_to_oid[idx_o] = oid
+                om = resolved_masks[oid]
+                owner_id_map[om] = idx_o
+                union_claimed |= om
+
+            leftover = non_plate_fg & (~union_claimed)
+            box_union = np.zeros((img_h, img_w), dtype=bool)
+            for obj in non_plate_objs:
+                if obj["id"] in resolved_masks and obj.get("kind") != "hollow_frame":
+                    bx, by, bw, bh = obj["bbox"]
+                    box_union[by : by + bh, bx : bx + bw] = True
+            leftover = leftover & box_union
+            if np.any(leftover) and np.any(owner_id_map > 0):
+                reassigned = _assign_leftover_voronoi(owner_id_map, union_claimed | leftover)
+                for idx_o, oid in id_to_oid.items():
+                    resolved_masks[oid] = reassigned == idx_o
+
+        for obj in non_plate_objs:
+            oid = obj["id"]
+            omask = resolved_masks.get(oid)
+            if omask is None or int(np.sum(omask)) < 6:
+                continue
+            bbox = _compute_tight_bbox(omask)
+            if bbox is None:
+                continue
+            bx, by, bw, bh = bbox
+
+            hole_mask = parent_inpaint_holes.get(oid)
+            item_override: np.ndarray | None = None
+            if hole_mask is not None and np.any(hole_mask):
+                full_parent_mask = omask | hole_mask
+                pbbox = _compute_tight_bbox(full_parent_mask) or bbox
+                bx, by, bw, bh = pbbox
+                omask = full_parent_mask
+                inpaint_u8 = np.where(
+                    hole_mask[by : by + bh, bx : bx + bw],
+                    255,
+                    0,
+                ).astype(np.uint8)
+                src_crop_rgb = rgb[by : by + bh, bx : bx + bw].copy()
+                if np.any(inpaint_u8):
+                    bgr_in = cv2.cvtColor(src_crop_rgb, cv2.COLOR_RGB2BGR)
+                    bgr_out = cv2.inpaint(bgr_in, inpaint_u8, 4, cv2.INPAINT_TELEA)
+                    src_crop_rgb = cv2.cvtColor(bgr_out, cv2.COLOR_BGR2RGB)
+                item_override = np.zeros((img_h, img_w, 4), dtype=np.uint8)
+                item_override[by : by + bh, bx : bx + bw, :3] = src_crop_rgb
+                item_override[omask, 3] = 255
+
+            role_map = {
+                "hollow_frame": "outer_frame",
+                "text_block": "typography",
+                "sub_part": "sub_part",
+                "graphic_object": "subject",
+            }
+            fill_hex = _rgb_median_hex(rgb[omask])
+            prepared_layers.append(
+                {
+                    "id": oid,
+                    "kind": obj["kind"],
+                    "type": "vector" if vectorize else "foreground_object",
+                    "label": obj["label"],
+                    "semanticRole": role_map.get(obj["kind"], "subject"),
+                    "bbox": (bx, by, bw, bh),
+                    "area": int(np.sum(omask)),
+                    "mask": omask,
+                    "override_rgba": item_override,
+                    "fillHex": fill_hex,
+                    "explicit_z": int(obj.get("z_order") or 5),
+                    "parent_id": obj.get("parent_id"),
+                }
+            )
+
+        prepared_layers.sort(key=lambda item: int(item.get("explicit_z") or 0))
+
+        # 4. Cikti RGBA & Cok Renkli VTracer SVG olustur
+        bg_rgba = np.dstack(
+            [
+                np.where(fg_mask[:, :, None], np.array([18, 22, 30], dtype=np.uint8), rgb),
+                np.full((img_h, img_w), 255, dtype=np.uint8),
+            ]
+        )
+        background_rgba_b64 = encode_rgba_to_png_b64(bg_rgba)
+
+        layers_out: list[dict[str, Any]] = []
+        for idx, item in enumerate(prepared_layers, start=1):
+            bx, by, bw, bh = item["bbox"]
+            over_rgba = item.get("override_rgba")
+            if isinstance(over_rgba, np.ndarray) and over_rgba.shape[:2] == (img_h, img_w):
+                crop_rgba = over_rgba[by : by + bh, bx : bx + bw].copy()
+                fill_method = (
+                    "backing_plate_complete"
+                    if item["kind"] == "backing_plate"
+                    else "subpart_inpaint"
+                )
+            else:
+                omask = item["mask"]
+                crop_m = omask[by : by + bh, bx : bx + bw]
+                src_crop = image_rgba[by : by + bh, bx : bx + bw]
+                crop_rgba = np.zeros((bh, bw, 4), dtype=np.uint8)
+                crop_rgba[crop_m, :3] = src_crop[crop_m, :3]
+                src_a = src_crop[crop_m, 3]
+                crop_rgba[crop_m, 3] = np.where(src_a > 0, src_a, 255).astype(np.uint8)
+                fill_method = "sam2_vector_vtracer" if vectorize else "sam2_semantic_object"
+
+            svg_markup = ""
+            resolved_fill_hex = str(item.get("fillHex") or "#E8B204")
+            if vectorize:
+                svg_markup, resolved_fill_hex = vectorize_rgba_object_to_svg(
+                    crop_rgba,
+                    kind=str(item["kind"]),
+                    solid_hex=resolved_fill_hex,
+                    polygon_pts=item.get("local_poly"),
+                    fallback_svg_fn=_trace_mask_to_svg_markup,
+                )
+
+            layer_entry: dict[str, Any] = {
+                "id": item["id"],
+                "type": "vector" if (vectorize and svg_markup) else "foreground_object",
+                "label": item["label"],
+                "semanticRole": item["semanticRole"],
+                "bbox": [bx, by, bw, bh],
+                "z_index": idx,
+                "fill_method": fill_method,
+                "rgba_b64": encode_rgba_to_png_b64(crop_rgba),
+                "fillHex": resolved_fill_hex,
+                "original_pixel_preserved": fill_method == "sam2_semantic_object",
+            }
+            if svg_markup:
+                layer_entry["svgMarkup"] = svg_markup
+            layers_out.append(layer_entry)
+
+        return {
+            "layers": layers_out,
+            "background_rgba_b64": background_rgba_b64,
+            "background_fill_method": "semantic_plate_clean",
+            "ai_called": planner_model not in ("deterministic-fallback", "empty"),
+            "complexity": {"complexity_score": 0.0, "planner_model": planner_model},
+            "crop_box": None,
+            "z_order_source": "vlm_sam2" if sam2_used else "vlm_fallback",
+        }
 
     def _prepare_items(
         self,
@@ -923,6 +1345,34 @@ class LayerDecomposer:
 
         img_h, img_w = image_rgba.shape[:2]
         source_rgb = image_rgba[:, :, :3].copy()
+
+        # VLM + SAM 2.1 + VTracer anlamsal obje/parca bazli ayristirma rotasi
+        str_filters = (
+            [s.strip().lower() for s in selected_items if isinstance(s, str)]
+            if selected_items
+            else []
+        )
+        dict_objs = (
+            [d for d in selected_items if isinstance(d, dict) and ("kind" in d or "box_2d" in d)]
+            if selected_items
+            else []
+        )
+        want_semantic = bool(dict_objs) or any(
+            f in ("logo_parts", "logo_vector_parts", "ai_objects", "ai_vector_objects")
+            for f in str_filters
+        )
+        if want_semantic:
+            want_vector = any(
+                f in ("logo_vector_parts", "ai_vector_objects", "vector_parts")
+                for f in str_filters
+            ) or any(bool(d.get("vectorize")) for d in dict_objs)
+            semantic_res = await self.decompose_semantic_objects(
+                image_rgba,
+                planned_objects=dict_objs if dict_objs else None,
+                vectorize=want_vector,
+            )
+            if semantic_res.get("layers"):
+                return semantic_res
 
         items, include_bg = self._prepare_items(image_rgba, selected_items)
         ordered_items, z_order_source = await self._plan_z_order(items)

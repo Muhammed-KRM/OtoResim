@@ -473,6 +473,26 @@ export const apiClient = {
     );
   },
 
+  visionDetectObjects(
+    payload: {
+      projectId: string;
+      imagePngB64: string;
+      granularity?: 'standard' | 'detailed';
+    },
+    correlationId?: string,
+  ): Promise<{
+    objects: Array<Record<string, unknown>>;
+    modelUsed: string;
+    sam2Available: boolean;
+    correlationId: string;
+  }> {
+    return requestJson(
+      '/vision/detect-objects',
+      { method: 'POST', body: JSON.stringify(payload) },
+      correlationId,
+    );
+  },
+
   visionDecompose(
     payload: {
       projectId: string;

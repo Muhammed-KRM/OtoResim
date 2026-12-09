@@ -1032,6 +1032,210 @@ async def test_decompose_logo_vector_parts_returns_svg_layers() -> None:
         svg = layer.get("svgMarkup", "")
         assert "<svg" in svg
         assert 'fill-rule="evenodd"' in svg
-        assert 'd="M ' in svg
+        assert 'd="M' in svg
         fill_hex = str(layer.get("fillHex", ""))
         assert fill_hex.startswith("#") and len(fill_hex) == 7
+
+
+@pytest.mark.asyncio
+async def test_vlm_sam2_vtracer_whole_object_and_ghost_free_plate_decomposition(
+    db_session_factory: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from fastapi.testclient import TestClient
+
+    # Cok tonlu bukalemun + goz + masa + kenarlar + altigen rozet + dis altigen + yazi (320x320)
+    rgba = np.full((320, 320, 4), (18, 22, 30, 255), dtype=np.uint8)
+    outer_pts = np.array(
+        [[160, 12], [295, 80], [295, 220], [160, 275], [25, 220], [25, 80]],
+        dtype=np.int32,
+    )
+    cv2.polylines(rgba, [outer_pts], True, (240, 184, 24, 255), thickness=10)
+    inner_pts = np.array(
+        [[160, 32], [268, 88], [268, 208], [160, 255], [52, 208], [52, 88]],
+        dtype=np.int32,
+    )
+    cv2.fillPoly(rgba, [inner_pts], (36, 22, 13, 255))
+
+    # Cok tonlu bukalemun: parlak sari + orta kehribar + koyu kahve golge + ayrik goz
+    cv2.rectangle(rgba, (96, 62), (224, 92), (245, 199, 34, 255), thickness=-1)
+    cv2.rectangle(rgba, (100, 92), (214, 114), (198, 139, 18, 255), thickness=-1)
+    cv2.rectangle(rgba, (150, 114), (218, 124), (122, 75, 34, 255), thickness=-1)
+    cv2.circle(rgba, (198, 82), 11, (20, 12, 8, 255), thickness=-1)
+    cv2.circle(rgba, (198, 82), 7, (255, 224, 66, 255), thickness=-1)
+
+    # Masa + sol/sag kahverengi kenarlar + M ayak
+    cv2.rectangle(rgba, (88, 132), (232, 158), (232, 178, 4, 255), thickness=-1)
+    cv2.rectangle(rgba, (74, 138), (87, 174), (122, 75, 34, 255), thickness=-1)
+    cv2.rectangle(rgba, (233, 138), (246, 174), (122, 75, 34, 255), thickness=-1)
+    cv2.rectangle(rgba, (100, 165), (132, 226), (209, 150, 10, 255), thickness=-1)
+    cv2.rectangle(rgba, (188, 165), (220, 226), (209, 150, 10, 255), thickness=-1)
+
+    # Altta ayrik harflerden olusan MASABASI yazisi
+    for hx in (70, 105, 140, 175, 210, 245):
+        cv2.rectangle(rgba, (hx, 286), (hx + 20, 310), (240, 184, 24, 255), thickness=-1)
+
+    ok_enc, enc_buf = cv2.imencode(".png", cv2.cvtColor(rgba, cv2.COLOR_RGBA2BGRA))
+    assert ok_enc
+    logo_b64 = base64.b64encode(enc_buf.tobytes()).decode("ascii")
+
+    vlm_objects = {
+        "objects": [
+            {
+                "id": "plate_hex",
+                "label": "İç Kahverengi Altıgen Plaka",
+                "kind": "backing_plate",
+                "shape_hint": "hexagon",
+                "box_2d": [100, 160, 800, 840],
+                "positive_points": [[210, 500], [500, 220]],
+                "parent_id": None,
+                "z_order": 1,
+            },
+            {
+                "id": "outer_hex",
+                "label": "Dış Altıgen Çerçeve",
+                "kind": "hollow_frame",
+                "shape_hint": "hexagon",
+                "box_2d": [30, 70, 870, 930],
+                "positive_points": [[40, 500], [500, 80], [500, 920], [860, 500]],
+                "parent_id": None,
+                "z_order": 2,
+            },
+            {
+                "id": "chameleon",
+                "label": "Bukalemun Figürü",
+                "kind": "graphic_object",
+                "shape_hint": "organic",
+                "box_2d": [190, 295, 390, 705],
+                "positive_points": [[240, 420], [320, 460]],
+                "parent_id": None,
+                "z_order": 5,
+            },
+            {
+                "id": "chameleon_eye",
+                "label": "Bukalemunun Gözü",
+                "kind": "sub_part",
+                "shape_hint": "circle",
+                "box_2d": [225, 585, 288, 650],
+                "positive_points": [[256, 618]],
+                "parent_id": "chameleon",
+                "z_order": 9,
+            },
+            {
+                "id": "table_top",
+                "label": "Masa Üst Tablası",
+                "kind": "graphic_object",
+                "shape_hint": "rect",
+                "box_2d": [410, 272, 498, 728],
+                "positive_points": [[450, 500]],
+                "parent_id": None,
+                "z_order": 4,
+            },
+            {
+                "id": "bevel_left",
+                "label": "Sol Kahverengi Kenar",
+                "kind": "sub_part",
+                "shape_hint": "rect",
+                "box_2d": [430, 228, 548, 274],
+                "positive_points": [[485, 250]],
+                "parent_id": None,
+                "z_order": 6,
+            },
+            {
+                "id": "bevel_right",
+                "label": "Sağ Kahverengi Kenar",
+                "kind": "sub_part",
+                "shape_hint": "rect",
+                "box_2d": [430, 726, 548, 772],
+                "positive_points": [[485, 750]],
+                "parent_id": None,
+                "z_order": 6,
+            },
+            {
+                "id": "m_legs",
+                "label": "M Harfi Ayaklar",
+                "kind": "graphic_object",
+                "shape_hint": "organic",
+                "box_2d": [512, 310, 710, 690],
+                "positive_points": [[600, 360], [600, 640]],
+                "parent_id": None,
+                "z_order": 3,
+            },
+            {
+                "id": "brand_text",
+                "label": "Yazı · MASABAŞI",
+                "kind": "text_block",
+                "shape_hint": "text",
+                "box_2d": [885, 210, 975, 840],
+                "positive_points": [[930, 500]],
+                "parent_id": None,
+                "z_order": 10,
+            },
+        ]
+    }
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "message": {
+                            "role": "assistant",
+                            "content": json.dumps(vlm_objects, ensure_ascii=False),
+                        }
+                    }
+                ]
+            },
+        )
+
+    log_repo = LogRepository(session_factory=db_session_factory)
+    proxy = AntigravityProxyClient(transport=httpx.MockTransport(handler), log_repo=log_repo)
+    app, _ = _build_test_app(db_session_factory, proxy, monkeypatch)
+    client = TestClient(app)
+
+    det_resp = client.post(
+        "/api/vision/detect-objects",
+        json={"projectId": "proj-vlm-sam2", "imagePngB64": logo_b64, "granularity": "detailed"},
+    )
+    assert det_resp.status_code == 200
+    det_body = det_resp.json()
+    assert len(det_body["objects"]) == 9
+    assert det_body["sam2Available"] is True
+
+    dec_resp = client.post(
+        "/api/vision/decompose",
+        json={
+            "projectId": "proj-vlm-sam2",
+            "imagePngB64": logo_b64,
+            "selectedItems": ["logo_vector_parts"],
+        },
+    )
+    assert dec_resp.status_code == 200
+    layers = dec_resp.json()["layers"]
+    by_id = {layer["id"]: layer for layer in layers}
+
+    cham = by_id["chameleon"]
+    assert cham["type"] == "vector"
+    assert cham["bbox"][2] >= 110
+    assert cham["svgMarkup"].count("<path") >= 2
+    cham_rgba = _decode_b64_rgba(cham["rgba_b64"])
+    assert int(cham_rgba[:, :, 3].max()) == 255
+
+    plate = by_id["plate_hex"]
+    assert plate["fill_method"] == "backing_plate_complete"
+    assert 'fill-rule="evenodd"' in plate["svgMarkup"]
+    assert 'd="M' in plate["svgMarkup"]
+    plate_rgba = _decode_b64_rgba(plate["rgba_b64"])
+    ph, pw = plate_rgba.shape[:2]
+    center_rgba = plate_rgba[ph // 3 : (2 * ph) // 3, pw // 3 : (2 * pw) // 3]
+    opaque_center = center_rgba[:, :, :3][center_rgba[:, :, 3] > 0].astype(np.float32)
+    assert len(opaque_center) > 100
+    assert float(np.mean(np.std(opaque_center, axis=0))) < 2.0
+
+    txt = by_id["brand_text"]
+    assert txt["bbox"][2] >= 180
+
+    outer = by_id["outer_hex"]
+    assert outer["bbox"][2] >= 250
+    assert outer["bbox"][3] >= 240
