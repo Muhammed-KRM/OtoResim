@@ -552,7 +552,7 @@ class DesignDirectorOrchestrator:
                                 "fontSize": 56,
                                 "fontFamily": rare_font,
                                 "fontWeight": "700",
-                                "colorHex": accent_hex,
+                                "color": accent_hex,
                             },
                         }
                     )

@@ -596,3 +596,63 @@ async def test_orchestrator_advice_discovery_skips_tools_and_returns_options():
     assert result["ghostPatch"] is None
     assert len(result["clarificationOptions"]) >= 2
     assert captured_tools_args == [None]
+
+
+@pytest.mark.asyncio
+async def test_orchestrator_logo_draw_uses_image_generation_and_rare_font():
+    import base64
+
+    png_b64 = base64.b64encode(b"\x89PNG\r\n\x1a\nFAKE_PNG").decode("ascii")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if ":generateContent" in url:
+            return httpx.Response(
+                200,
+                json={
+                    "candidates": [
+                        {
+                            "content": {
+                                "parts": [
+                                    {"inlineData": {"mimeType": "image/png", "data": png_b64}}
+                                ]
+                            }
+                        }
+                    ]
+                },
+            )
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "message": {
+                            "role": "assistant",
+                            "content": '{"intent": "edit", "complexity": "routine"}',
+                        }
+                    }
+                ]
+            },
+        )
+
+    proxy = AntigravityProxyClient(transport=httpx.MockTransport(handler))
+    orchestrator = DesignDirectorOrchestrator(proxy_client=proxy, log_repo=None)
+    result = await orchestrator.run_turn(
+        project_id="proj-logo-img",
+        message="Bu tarifi şimdi tuvale çiz",
+        history=[
+            {
+                "role": "user",
+                "content": "bu Masabaşı adında kutu oyunu kulübü #E8B204 bukalemun maskot logo",
+            }
+        ],
+        scene_json={"mode": "logo", "width": 1920, "height": 1080, "layers": []},
+    )
+    patch = result["ghostPatch"]
+    assert patch is not None
+    assert patch["commands"][0]["params"]["semanticRole"] == "background"
+    assert patch["commands"][1]["params"]["type"] == "raster"
+    assert patch["commands"][1]["params"]["data"]["imageB64"] == png_b64
+    assert patch["commands"][2]["commandId"] == "text.create"
+    assert patch["commands"][2]["params"]["color"] == "#E8B204"
+    assert patch["commands"][2]["params"]["fontFamily"] == "Cinzel Decorative"
