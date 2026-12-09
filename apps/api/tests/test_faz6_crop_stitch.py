@@ -199,9 +199,9 @@ async def test_t28_stitch_hand_grip_zero_outside_diff_mocked_and_fallback(
 
     assert ai_res["crop_box"] == (84, 84, 64, 64)
     assert ai_res["outside_max_diff"] == 0
-    assert ai_res["model_used"] == "gemini-3.1-flash-image"
+    assert ai_res["model_used"] == "gemini-nano-banana-3"
     assert len(captured_urls) == 1
-    assert "gemini-3.1-flash-image:generateContent" in captured_urls[0]
+    assert "gemini-nano-banana-3:generateContent" in captured_urls[0]
 
     # Crop sinirinda (feather_px=12, dist=0) karakter pikselleri birebir korunmali
     stitched_ai = ai_res["stitched_character_rgba"]
@@ -266,8 +266,8 @@ async def test_t28_stitch_hand_grip_zero_outside_diff_mocked_and_fallback(
 
     async with db_session_factory() as session:
         ai_logs = (await session.execute(select(AIRequestLog))).scalars().all()
-        assert any(a.model_name == "gemini-3.1-flash-image" and a.success for a in ai_logs)
-        assert any(a.model_name == "gemini-3.1-flash-image" and not a.success for a in ai_logs)
+        assert any(a.model_name == "gemini-nano-banana-3" and a.success for a in ai_logs)
+        assert any(a.model_name == "gemini-nano-banana-3" and not a.success for a in ai_logs)
 
 
 async def test_t29_upper_finger_mask_and_prop_independence(
@@ -389,7 +389,7 @@ async def test_faz6_character_router_endpoints(db_session_factory, monkeypatch) 
         stitch_data = stitch_resp.json()
         assert stitch_data["cropBox"] == [84, 84, 64, 64]
         assert stitch_data["outsideMaxDiff"] == 0
-        assert stitch_data["modelUsed"] == "gemini-3.1-flash-image"
+        assert stitch_data["modelUsed"] == "gemini-nano-banana-3"
         assert stitch_data["targetLayerId"] == "layer-char-1"
         assert stitch_data["propLayerId"] == "layer-sword-1"
         assert stitch_data["correlationId"]

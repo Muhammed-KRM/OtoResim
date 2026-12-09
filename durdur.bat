@@ -16,7 +16,7 @@ for %%A in (%*) do (
 echo [1/2] YALNIZCA OtoResim pencereleri ve portlari (8010, 5175) kapatiliyor...
 echo       (OtoEdit, Wbtoon, VideoOzet ve diger python/node sureclerine dokunulmaz)
 taskkill /FI "WINDOWTITLE eq OtoResim-*" /F /T > nul 2>&1
-powershell -NoProfile -Command "foreach($p in 8010,5175){ Get-NetTCPConnection -LocalPort $p -State Listen -ErrorAction SilentlyContinue | ForEach-Object { Stop-Process -Id $_.OwningProcess -Force -ErrorAction SilentlyContinue } }" > nul 2>&1
+powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\port-guard.ps1" -Ports "8010,5175" -Repo "%~dp0."
 
 if "%TEMIZLE%"=="1" (
     echo.

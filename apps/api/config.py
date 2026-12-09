@@ -33,7 +33,7 @@ class Settings(BaseSettings):
     antigravity_smart_model: str = "gemini-4-neon-medium"
     antigravity_expert_model: str = "gemini-4-hydrogen-tiered-high"
     antigravity_search_model: str = "gemini-4-hydrogen-sonar"
-    antigravity_image_model: str = "gemini-3.1-flash-image"
+    antigravity_image_model: str = "gemini-nano-banana-3"
 
     @property
     def model_roles(self) -> dict[str, str]:

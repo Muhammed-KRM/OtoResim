@@ -200,11 +200,11 @@ async def test_t18_ai_relight_preserves_exact_alpha_and_logs(
     )
 
     relighted = result["relighted_rgba"]
-    assert result["model_used"] == "gemini-3.1-flash-image"
+    assert result["model_used"] == "gemini-nano-banana-3"
     assert relighted.shape == fg_rgba.shape
     assert relighted.dtype == np.uint8
     assert len(captured_requests) == 1
-    assert "gemini-3.1-flash-image:generateContent" in captured_requests[0]["url"]
+    assert "gemini-nano-banana-3:generateContent" in captured_requests[0]["url"]
 
     # Orijinal alfa silueti birebir korunmali, saydam arka plan sifir kalmali
     assert np.array_equal(relighted[:, :, 3], fg_rgba[:, :, 3])
@@ -220,5 +220,5 @@ async def test_t18_ai_relight_preserves_exact_alpha_and_logs(
         ai_logs = (await session.execute(select(AIRequestLog))).scalars().all()
         sys_logs = (await session.execute(select(SystemLog))).scalars().all()
 
-    assert any(a.model_name == "gemini-3.1-flash-image" and a.success for a in ai_logs)
+    assert any(a.model_name == "gemini-nano-banana-3" and a.success for a in ai_logs)
     assert any(s.event_code == "AI_RELIGHT_COMPLETED" for s in sys_logs)

@@ -19,7 +19,15 @@ set "OTORESIM_UI_PORT=5175"
 
 echo [1/5] Eski acik OtoResim pencereleri temizleniyor (Diger projelere dokunulmaz)...
 taskkill /FI "WINDOWTITLE eq OtoResim-*" /F /T > nul 2>&1
-powershell -NoProfile -Command "foreach($p in %OTORESIM_API_PORT%,%OTORESIM_UI_PORT%){ Get-NetTCPConnection -LocalPort $p -State Listen -ErrorAction SilentlyContinue | ForEach-Object { Stop-Process -Id $_.OwningProcess -Force -ErrorAction SilentlyContinue } }" > nul 2>&1
+powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\port-guard.ps1" -Ports "%OTORESIM_API_PORT%,%OTORESIM_UI_PORT%" -Repo "%~dp0." -FailOnForeign -DbPort 5439 -DbContainer otoresim-dev-postgres
+if %errorlevel% equ 3 (
+    echo.
+    echo [HATA] OtoResim'in portlarindan biri baska bir uygulama tarafindan kullaniliyor.
+    echo        Diger projelere dokunmamak icin baslatma DURDURULDU.
+    echo        Yukaridaki uyariya bakin; o uygulamayi kapatin veya portu degistirin.
+    if "%NOPAUSE%"=="0" pause
+    exit /b 3
+)
 
 if not exist "%~dp0.env" (
     if exist "%~dp0.env.example" (
@@ -67,7 +75,7 @@ start "OtoResim-UI" cmd /k "cd /d "%~dp0" && npm.cmd run dev:web"
 
 echo.
 echo [5/5] Servislerin hazir olmasi bekleniyor (en fazla 90 sn)...
-powershell -NoProfile -Command "$ok=$false; for($i=0;$i -lt 90;$i++){ try{ $a=(Invoke-WebRequest -UseBasicParsing http://127.0.0.1:%OTORESIM_API_PORT%/api/health -TimeoutSec 2).StatusCode; $b=(Invoke-WebRequest -UseBasicParsing http://127.0.0.1:%OTORESIM_UI_PORT% -TimeoutSec 2).StatusCode; if($a -eq 200 -and $b -eq 200){$ok=$true;break} }catch{}; Start-Sleep -Seconds 1 }; if($ok){exit 0}else{exit 1}"
+powershell -NoProfile -Command "$ok=$false; for($i=0;$i -lt 90;$i++){ try{ $a=Invoke-WebRequest -UseBasicParsing http://127.0.0.1:%OTORESIM_API_PORT%/api/health -TimeoutSec 2; $b=Invoke-WebRequest -UseBasicParsing http://127.0.0.1:%OTORESIM_UI_PORT% -TimeoutSec 2; if($a.Content -match 'dbConnected' -and $b.Content -match 'OtoResim'){$ok=$true;break} }catch{}; Start-Sleep -Seconds 1 }; if($ok){exit 0}else{exit 1}"
 if %errorlevel% neq 0 (
     echo [UYARI] Servisler 90 saniyede hazir olmadi. OtoResim-API / OtoResim-UI pencerelerindeki hata mesajlarina bakin.
 ) else (
