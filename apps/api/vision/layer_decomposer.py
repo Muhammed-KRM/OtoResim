@@ -743,6 +743,178 @@ class LayerDecomposer:
         self._segmenter = segmenter
 
     @staticmethod
+    def _clean_isolated_speckles(
+        mask: np.ndarray,
+        *,
+        kind: str,
+        pos_pts: list[tuple[float, float]],
+        shape_hint: str = "organic",
+    ) -> np.ndarray:
+        """Kopuk kucuk benekleri ve sub_part cevresindeki gereksiz parcalari temizler."""
+        area_total = int(np.sum(mask))
+        if area_total < 8 or kind == "text_block":
+            return mask
+
+        m_u8 = np.where(mask, 255, 0).astype(np.uint8)
+        num_cc, cc_map, stats, centroids = cv2.connectedComponentsWithStats(m_u8, connectivity=8)
+        if num_cc <= 1:
+            return mask
+
+        if kind == "sub_part":
+            # Alt parcada (orn. goz) yalnizca pozitif noktayi iceren en yakin tek bileseni tut
+            chosen_cid = -1
+            if pos_pts:
+                best_d = 1e18
+                for cid in range(1, num_cc):
+                    if int(stats[cid, cv2.CC_STAT_AREA]) < 6:
+                        continue
+                    comp_m = cc_map == cid
+                    for px, py in pos_pts:
+                        ix = max(0, min(mask.shape[1] - 1, int(round(px))))
+                        iy = max(0, min(mask.shape[0] - 1, int(round(py))))
+                        if comp_m[iy, ix]:
+                            chosen_cid = cid
+                            break
+                        cx, cy = float(centroids[cid][0]), float(centroids[cid][1])
+                        d = (cx - px) ** 2 + (cy - py) ** 2
+                        if d < best_d:
+                            best_d = d
+                            chosen_cid = cid
+                    if chosen_cid == cid and any(
+                        comp_m[
+                            max(0, min(mask.shape[0] - 1, int(round(py)))),
+                            max(0, min(mask.shape[1] - 1, int(round(px)))),
+                        ]
+                        for px, py in pos_pts
+                    ):
+                        break
+            if chosen_cid <= 0:
+                chosen_cid = 1 + int(np.argmax(stats[1:, cv2.CC_STAT_AREA]))
+            cleaned = cc_map == chosen_cid
+            if shape_hint == "circle" and int(np.sum(cleaned)) > 64:
+                # Yuvarlak ic detayin disindaki ince koyu sacaklari yumusakca kirp
+                opened = cv2.morphologyEx(
+                    np.where(cleaned, 255, 0).astype(np.uint8),
+                    cv2.MORPH_OPEN,
+                    cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3)),
+                ) > 0
+                if int(np.sum(opened)) >= int(0.55 * int(np.sum(cleaned))):
+                    cleaned = opened
+            return cleaned
+
+        min_keep = max(24, int(0.012 * area_total))
+        kept = np.zeros_like(mask)
+        for cid in range(1, num_cc):
+            if int(stats[cid, cv2.CC_STAT_AREA]) >= min_keep:
+                kept |= cc_map == cid
+        return kept if np.any(kept) else mask
+
+    async def _amodal_complete_occluded_object(
+        self,
+        image_rgba: np.ndarray,
+        omask: np.ndarray,
+        occluder_union: np.ndarray,
+    ) -> tuple[np.ndarray, np.ndarray | None]:
+        """Ustteki obje (orn. bukalemun) kaldirilinca alttaki objenin (masa) eksigini tamamlar."""
+        img_h, img_w = image_rgba.shape[:2]
+        if not np.any(occluder_union):
+            return omask, None
+
+        m_u8 = np.where(omask, 255, 0).astype(np.uint8)
+        cnts, _ = cv2.findContours(m_u8, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        if not cnts:
+            return omask, None
+        all_pts = np.vstack(cnts)
+        hull = cv2.convexHull(all_pts)
+        hull_u8 = np.zeros((img_h, img_w), dtype=np.uint8)
+        cv2.drawContours(hull_u8, [hull], -1, 255, thickness=-1)
+        hull_mask = hull_u8 > 0
+
+        # Sadece ustteki objenin kapattigi disbukey zarf ici bosluklari tamamla
+        amodal_hole = hull_mask & (~omask) & occluder_union
+        if int(np.sum(amodal_hole)) < 24:
+            return omask, None
+
+        full_mask = omask | amodal_hole
+        bbox = _compute_tight_bbox(full_mask)
+        if bbox is None:
+            return omask, None
+        bx, by, bw, bh = bbox
+        rgb = image_rgba[:, :, :3]
+        local_omask = omask[by : by + bh, bx : bx + bw]
+        local_hole = amodal_hole[by : by + bh, bx : bx + bw]
+
+        # Alttaki objenin aydinlik/ana yuzey rengini ornekle (koyu golgelerin bulasmasini onle)
+        obj_rgbs = rgb[by : by + bh, bx : bx + bw][local_omask].astype(np.float32)
+        if len(obj_rgbs) == 0:
+            return omask, None
+
+        luma = 0.299 * obj_rgbs[:, 0] + 0.587 * obj_rgbs[:, 1] + 0.114 * obj_rgbs[:, 2]
+        bright_sel = luma >= float(np.percentile(luma, 45))
+        surface_rgbs = obj_rgbs[bright_sel] if np.any(bright_sel) else obj_rgbs
+        surface_med = np.median(surface_rgbs, axis=0).astype(np.uint8)
+        rgb_std = float(np.mean(np.std(surface_rgbs, axis=0)))
+
+        crop_rgb = np.zeros((bh, bw, 3), dtype=np.uint8)
+        crop_rgb[local_omask] = rgb[by : by + bh, bx : bx + bw][local_omask]
+
+        used_ai = False
+        if self._proxy_client is not None and rgb_std >= 28.0 and int(np.sum(local_hole)) >= 120:
+            # Dokulu objelerde 1.6x baglamsal AI amodal inpaint dene
+            crop_rgba_in = np.dstack(
+                [
+                    crop_rgb,
+                    np.where(local_omask, 255, 0).astype(np.uint8),
+                ]
+            )
+            buf = io.BytesIO()
+            Image.fromarray(crop_rgba_in, mode="RGBA").save(buf, format="PNG")
+            try:
+                gen_res = await self._proxy_client.generate_image(
+                    "Complete and reconstruct ONLY the missing/occluded top surface of this "
+                    "isolated graphic object seamlessly matching its exact colors, geometry, "
+                    "and clean shading. Keep transparent areas outside the object clean.",
+                    input_images=[(buf.getvalue(), "image/png")],
+                )
+                with Image.open(io.BytesIO(gen_res.image_bytes)) as ai_img:
+                    ai_rgb = np.array(ai_img.convert("RGB"), dtype=np.uint8)
+                if ai_rgb.shape[:2] != (bh, bw):
+                    ai_rgb = cv2.resize(ai_rgb, (bw, bh), interpolation=cv2.INTER_LINEAR)
+                crop_rgb[local_hole] = ai_rgb[local_hole]
+                used_ai = True
+            except (ProviderError, OSError, ValueError):
+                used_ai = False
+
+        if not used_ai:
+            # Geometrik / duz yuzeylerde once ana yuzey rengiyle doldur, sonra kenarlari yumusat
+            seed_rgb = crop_rgb.copy()
+            seed_rgb[local_hole] = surface_med
+            if rgb_std >= 18.0:
+                # Hafif kenar harmanlama icin sinir bandinda TELEA
+                edge_band = (
+                    cv2.dilate(
+                        np.where(local_hole, 255, 0).astype(np.uint8),
+                        np.ones((3, 3), dtype=np.uint8),
+                    )
+                    > 0
+                ) & (~local_omask)
+                if np.any(edge_band):
+                    bgr = cv2.cvtColor(seed_rgb, cv2.COLOR_RGB2BGR)
+                    inp = cv2.inpaint(
+                        bgr,
+                        np.where(edge_band, 255, 0).astype(np.uint8),
+                        3,
+                        cv2.INPAINT_TELEA,
+                    )
+                    seed_rgb = cv2.cvtColor(inp, cv2.COLOR_BGR2RGB)
+            crop_rgb = seed_rgb
+
+        override_rgba = np.zeros((img_h, img_w, 4), dtype=np.uint8)
+        override_rgba[by : by + bh, bx : bx + bw, :3] = crop_rgb
+        override_rgba[full_mask, 3] = 255
+        return full_mask, override_rgba
+
+    @staticmethod
     def _build_spotless_backing_plate(
         image_rgba: np.ndarray,
         fg_mask: np.ndarray,
@@ -973,10 +1145,17 @@ class LayerDecomposer:
                     obj_mask = obj_mask & (~eroded_inner)
                 obj_mask = obj_mask & non_plate_fg
             else:
+                # Objenin dis kenarinda plaka rengi kaldiysa temizle
                 obj_mask = obj_mask & (~plate_color_union)
                 cand_in_box = non_plate_fg & box_mask
                 if int(np.sum(obj_mask)) < max(16, int(0.08 * int(np.sum(cand_in_box)))):
                     obj_mask = cand_in_box
+                obj_mask = self._clean_isolated_speckles(
+                    obj_mask,
+                    kind=kind,
+                    pos_pts=pos_pts,
+                    shape_hint=str(obj.get("shape_hint") or "organic"),
+                )
 
             raw_fg_masks[oid] = obj_mask
 
@@ -1035,6 +1214,15 @@ class LayerDecomposer:
             omask = resolved_masks.get(oid)
             if omask is None or int(np.sum(omask)) < 6:
                 continue
+            pos_pts_obj = [
+                (float(p[0]), float(p[1])) for p in obj.get("positive_points_xy") or []
+            ]
+            omask = self._clean_isolated_speckles(
+                omask,
+                kind=str(obj["kind"]),
+                pos_pts=pos_pts_obj,
+                shape_hint=str(obj.get("shape_hint") or "organic"),
+            )
             bbox = _compute_tight_bbox(omask)
             if bbox is None:
                 continue
@@ -1043,23 +1231,49 @@ class LayerDecomposer:
             hole_mask = parent_inpaint_holes.get(oid)
             item_override: np.ndarray | None = None
             if hole_mask is not None and np.any(hole_mask):
-                full_parent_mask = omask | hole_mask
+                # Goz cikarilinca etrafindaki ince koyu halka izini de ebeveyn rengiyle tamamla
+                dilated_hole = (
+                    cv2.dilate(
+                        np.where(hole_mask, 255, 0).astype(np.uint8),
+                        np.ones((3, 3), dtype=np.uint8),
+                    )
+                    > 0
+                ) & (omask | hole_mask)
+                full_parent_mask = omask | dilated_hole
                 pbbox = _compute_tight_bbox(full_parent_mask) or bbox
                 bx, by, bw, bh = pbbox
                 omask = full_parent_mask
                 inpaint_u8 = np.where(
-                    hole_mask[by : by + bh, bx : bx + bw],
+                    dilated_hole[by : by + bh, bx : bx + bw],
                     255,
                     0,
                 ).astype(np.uint8)
                 src_crop_rgb = rgb[by : by + bh, bx : bx + bw].copy()
                 if np.any(inpaint_u8):
                     bgr_in = cv2.cvtColor(src_crop_rgb, cv2.COLOR_RGB2BGR)
-                    bgr_out = cv2.inpaint(bgr_in, inpaint_u8, 4, cv2.INPAINT_TELEA)
+                    bgr_out = cv2.inpaint(bgr_in, inpaint_u8, 5, cv2.INPAINT_TELEA)
                     src_crop_rgb = cv2.cvtColor(bgr_out, cv2.COLOR_BGR2RGB)
                 item_override = np.zeros((img_h, img_w, 4), dtype=np.uint8)
                 item_override[by : by + bh, bx : bx + bw, :3] = src_crop_rgb
                 item_override[omask, 3] = 255
+            elif obj.get("kind") == "graphic_object":
+                # Ustteki katmanlarin kapattigi eksik kismi (orn. masa arkasi) amodal tamamla
+                obj_z = int(obj.get("z_order") or 0)
+                occluder_union = np.zeros((img_h, img_w), dtype=bool)
+                for upper_o in non_plate_objs:
+                    uid = upper_o["id"]
+                    if uid == oid or upper_o.get("kind") in ("hollow_frame", "text_block"):
+                        continue
+                    if int(upper_o.get("z_order") or 0) > obj_z and uid in resolved_masks:
+                        occluder_union |= resolved_masks[uid]
+                if np.any(occluder_union):
+                    omask, item_override = await self._amodal_complete_occluded_object(
+                        image_rgba, omask, occluder_union
+                    )
+                    if item_override is not None:
+                        nbbox = _compute_tight_bbox(omask)
+                        if nbbox is not None:
+                            bx, by, bw, bh = nbbox
 
             role_map = {
                 "hollow_frame": "outer_frame",
