@@ -102,11 +102,22 @@ export const handleTextCreate: CommandHandler = (doc, payload) => {
     typeof params.fontWeight === 'number' || typeof params.fontWeight === 'string'
       ? params.fontWeight
       : 700;
-  const colorHex = typeof params.colorHex === 'string' ? params.colorHex : '#FFFFFF';
+  const colorHex =
+    typeof params.colorHex === 'string' && params.colorHex.trim()
+      ? params.colorHex.trim()
+      : typeof params.color === 'string' && params.color.trim()
+        ? params.color.trim()
+        : '#FFFFFF';
   const align =
     params.align === 'left' || params.align === 'center' || params.align === 'right'
       ? params.align
       : 'left';
+  const boundsWidth =
+    typeof params.boundsWidth === 'number' &&
+    Number.isFinite(params.boundsWidth) &&
+    params.boundsWidth > 0
+      ? params.boundsWidth
+      : undefined;
 
   const warp = normalizeWarpConfig(params.warp);
   const transformBase =
@@ -138,6 +149,7 @@ export const handleTextCreate: CommandHandler = (doc, payload) => {
       fontWeight,
       colorHex,
       align,
+      ...(boundsWidth !== undefined ? { boundsWidth } : {}),
       warp,
       metadata: { warp },
     },

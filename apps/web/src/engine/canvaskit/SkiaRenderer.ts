@@ -1049,6 +1049,7 @@ export class SkiaRenderer {
         const boundsWidth = typeof data.boundsWidth === 'number' ? data.boundsWidth : Math.max(400, text.length * fontSize * 0.72);
         const fontFamily = typeof data.fontFamily === 'string' ? data.fontFamily : 'Cinzel Decorative';
         const fontWeight = typeof data.fontWeight === 'string' ? data.fontWeight : '700';
+        const align = data.align === 'center' || data.align === 'right' ? data.align : 'left';
         const warp = data.warp as TextWarpConfig | undefined;
 
         if (
@@ -1058,25 +1059,44 @@ export class SkiaRenderer {
         ) {
           this.ensureGoogleFontLoaded(fontFamily);
           const offscreen = document.createElement('canvas');
-          const pad = Math.ceil(fontSize * 0.6);
+          const fontStr = `${fontWeight} ${fontSize}px "${fontFamily}", Georgia, serif`;
+          const fillColor = resolveLayerFillHex(layer);
+          let pad = Math.ceil(fontSize * 0.6);
           offscreen.width = Math.max(64, Math.ceil(boundsWidth + pad * 2));
           offscreen.height = Math.max(48, Math.ceil(fontSize * 2.2 + pad * 2));
           const ctx2d = offscreen.getContext('2d');
           if (ctx2d) {
+            ctx2d.font = fontStr;
+            const measuredW = ctx2d.measureText(text).width;
+            if (measuredW > boundsWidth) {
+              pad = Math.max(pad, Math.ceil((measuredW - boundsWidth) / 2) + 20);
+            }
+            const requiredW = Math.max(64, Math.ceil(Math.max(boundsWidth, measuredW) + pad * 2));
+            if (requiredW > offscreen.width) {
+              offscreen.width = requiredW;
+            }
             ctx2d.clearRect(0, 0, offscreen.width, offscreen.height);
-            ctx2d.fillStyle = resolveLayerFillHex(layer);
-            ctx2d.font = `${fontWeight} ${fontSize}px "${fontFamily}", Georgia, serif`;
+            ctx2d.fillStyle = fillColor;
+            ctx2d.font = fontStr;
             ctx2d.textBaseline = 'alphabetic';
             const baseY = pad + fontSize;
+            const boxOriginX = (offscreen.width - boundsWidth) / 2;
+            const drawX =
+              align === 'center'
+                ? boxOriginX + (boundsWidth - measuredW) / 2
+                : align === 'right'
+                  ? boxOriginX + (boundsWidth - measuredW)
+                  : pad;
+            const drawOffsetLeft = align === 'center' || align === 'right' ? boxOriginX : pad;
             if (warp && warp.preset !== 'none') {
-              drawWarpedText(ctx2d, null, ctx2d.font, text, pad, baseY, boundsWidth, fontSize, warp);
+              drawWarpedText(ctx2d, null, ctx2d.font, text, drawOffsetLeft, baseY, boundsWidth, fontSize, warp);
             } else {
-              ctx2d.fillText(text, pad, baseY);
+              ctx2d.fillText(text, drawX, baseY);
             }
             const skImg = ck.MakeImageFromCanvasImageSource(offscreen);
             if (skImg) {
               disposables.push(skImg);
-              canvas.drawImage(skImg, -pad, -baseY, paint);
+              canvas.drawImage(skImg, -drawOffsetLeft, -baseY, paint);
               break;
             }
           }
@@ -1529,13 +1549,21 @@ export class SkiaRenderer {
       const boundsWidth = typeof data.boundsWidth === 'number' ? data.boundsWidth : 400;
       const fontFamily = typeof data.fontFamily === 'string' ? data.fontFamily : 'Cinzel Decorative';
       const fontWeight = typeof data.fontWeight === 'string' ? data.fontWeight : '700';
+      const align = data.align === 'center' || data.align === 'right' ? data.align : 'left';
       const warp = data.warp as TextWarpConfig | undefined;
       this.ensureGoogleFontLoaded(fontFamily);
       ctx.font = `${fontWeight} ${fontSize}px "${fontFamily}", Georgia, serif`;
       if (warp && warp.preset !== 'none') {
         drawWarpedText(ctx, null, ctx.font, text, 0, 0, boundsWidth, fontSize, warp);
       } else {
-        ctx.fillText(text, 0, 0);
+        const measuredW = typeof ctx.measureText === 'function' ? ctx.measureText(text).width : 0;
+        const drawX =
+          align === 'center' && measuredW > 0
+            ? (boundsWidth - measuredW) / 2
+            : align === 'right' && measuredW > 0
+              ? boundsWidth - measuredW
+              : 0;
+        ctx.fillText(text, drawX, 0);
       }
     } else if (layer.type === 'raster') {
       const width = typeof data.width === 'number' ? data.width : 256;

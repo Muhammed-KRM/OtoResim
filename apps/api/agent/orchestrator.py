@@ -31,6 +31,8 @@ _DIRECTOR_SYSTEM_PROMPT = (
     "Sen OtoResim'in AI Tasarim Yonetmenisin. Kullanicinin tasarim istegini ve mevcut sahne "
     "JSON'ini analiz ederek 13 editor aracindan (tool_calls) uygun olanlari uret. "
     "60-30-10 renk dengesi, gorsel hiyerarsi ve katman temizligini gozet. "
+    "KESIN KURAL: Kullanicinin istedigi her detayi eksiksiz uygula; kullanicinin acikca "
+    "istemedigi hicbir ekstra cerceve, ekstra sekil, bukum efekti veya susleme katmani EKLEME. "
     "ONEMLI: Arka plan/zemin dikdortgenini HER ZAMAN ilk katman olarak (en alta) ekle; "
     "logo, ikon ve yazilari ondan sonra ust katmanlara yerlestir. "
     "TIPOGRAFI KURALI: Arial, Roboto, Montserrat, Open Sans, Helvetica gibi asiri yaygin "
@@ -118,25 +120,54 @@ _META_DRAW_PHRASE_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"\btarif(?:i|ini|ine)?\b", re.IGNORECASE),
 )
 
-_CULINARY_KEYWORDS: tuple[str, ...] = (
-    "yemek",
-    "aşçı",
-    "asci",
-    "mutfak",
-    "restoran",
-    "lokanta",
-    "çorba",
-    "corba",
-    "pasta",
-    "fırın",
-    "firin",
-    "kahve",
-    "cafe",
-    "kafe",
-    "chef",
-    "kitchen",
-    "food",
-    "soup",
+_CULINARY_PATTERN = re.compile(
+    r"\b(?:yemek|aşçı|asci|mutfak|restoran|lokanta|çorba|corba|pasta|"
+    r"fırın|firin|kahve|cafe|kafe|chef|kitchen|food|soup)\b",
+    re.IGNORECASE,
+)
+
+_VERBOSE_COLOR_LINE_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"Ana Ton\s*\(Ortalama\)\s*:?", re.IGNORECASE),
+    re.compile(r"\bRGB\s*:\s*\d+\s*,\s*\d+\s*,\s*\d+", re.IGNORECASE),
+    re.compile(r"\bCMYK\s*:\s*\d+%?\s*,\s*\d+%?\s*,\s*\d+%?\s*,\s*\d+%?", re.IGNORECASE),
+    re.compile(r"\bHSL\s*:\s*\d+°?\s*,\s*\d+%?\s*,\s*\d+%?", re.IGNORECASE),
+)
+
+_BRAND_TYPO_FIXES: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"\bkul[uü]{1,3}b[uü]{1,2}\b", re.IGNORECASE), "Kulübü"),
+    (re.compile(r"\bmasabasi\b", re.IGNORECASE), "Masabaşı"),
+)
+
+_ART_DIRECTOR_SPEC_SYSTEM_PROMPT = (
+    "Sen OtoResim'in Bas Sanat Yonetmeni ve Prompt Muhendisisin. "
+    "Tum konusma gecmisini (hem asistanin sundugu ve kullanicinin sectigi konsepti "
+    "hem kullanicinin son tercihlerini) dikkatlice oku ve "
+    "SADECE gecerli tek bir JSON nesnesi don.\n"
+    "KESIN KURALLAR:\n"
+    "1. SIFIR ISTENMEYEN EKSTRA: Kullanicinin acikca istedigi TUM gorsel ozellikleri "
+    "(orn. minimal, bukalemun, M harfi formu, altigen kuyruk, altin sarisi #E8B204, "
+    "koyu kahverengi zemin #231710) imagePromptEn icine tam ve acik Ingilizceyle isle. "
+    "Kullanicinin ISTEMEDIGI hicbir ekstra nesneyi (oyun tahtasi, zar, piyon/meeple, masa, "
+    "kart, suslu cerceve, manzara) EKLEME; bunlari negativePromptEn icinde yasakla.\n"
+    "2. PARCA SEKLI != DIS CERCEVE: 'kuyrugu altigen olsun' gibi oznenin bir parcasina ait sekil "
+    "isteklerinde wantOuterFrame KESINLIKLE false olmali; sekli imagePromptEn icinde "
+    "oznenin parcasi olarak tarif et. wantOuterFrame yalnizca kullanici acikca dis cerceve, "
+    "rozet veya kalkan istediyse true olsun.\n"
+    "3. MONOGRAM / HARF ENTEGRASYONU: Kullanici ikonda harf formu istediyse (orn. 'M harfine "
+    "benzer') allowMonogramLetters=true ve monogramLetters='M' yap; harf formunu siluete "
+    "entegre et (yine de tam marka kelimesini veya sloganini gorsel icine yazma).\n"
+    "4. MINIMAL VEKTOR: Kullanici minimal/basit logo istediyse isMinimalVector=true yap ve "
+    "cizgi film/detayli sahne yerine duz, temiz geometrik vektor amblem tarif et.\n"
+    "5. MARKA YAZISI VE BUKUM: Marka adindaki bariz yazim surcmelerini duzelt "
+    "(orn. 'Masabasi kuluubu' -> 'Masabasi Kulubu'). Marka adi yoksa brandTitle='' ve "
+    "includeBrandText=false yap (ASLA 'OTO RESIM' uydurma). wantTextWarp yalnizca kullanici "
+    "acikca kavis/yay/bukum istediyse true olsun.\n"
+    "JSON anahtarlari: "
+    '{"imagePromptEn": str, "negativePromptEn": str, "allowMonogramLetters": bool, '
+    '"monogramLetters": str, "isMinimalVector": bool, "bgHex": "#RRGGBB", '
+    '"accentHex": "#RRGGBB", "brandTitle": str, "includeBrandText": bool, '
+    '"wantOuterFrame": bool, "outerFrameShape": "hexagon"|"circle"|"none", '
+    '"wantTextWarp": bool, "fontFamily": str}.'
 )
 
 _BRAND_STOP_WORDS: frozenset[str] = frozenset(
@@ -157,6 +188,98 @@ _BRAND_STOP_WORDS: frozenset[str] = frozenset(
         "yeni otoresim projesi",
     }
 )
+
+
+def _is_culinary_context(text: str) -> bool:
+    return bool(_CULINARY_PATTERN.search(text or ""))
+
+
+def _turkish_upper(text: str) -> str:
+    return text.replace("i", "İ").replace("ı", "I").upper()
+
+
+def _normalize_brand_title(raw_title: str) -> str:
+    cleaned = re.sub(r"\s+", " ", raw_title).strip()
+    if not cleaned:
+        return ""
+    for pat, replacement in _BRAND_TYPO_FIXES:
+        cleaned = pat.sub(replacement, cleaned)
+    return cleaned
+
+
+def _clean_verbose_color_specs(text: str) -> str:
+    cleaned = text
+    for pat in _VERBOSE_COLOR_LINE_PATTERNS:
+        cleaned = pat.sub(" ", cleaned)
+    return re.sub(r"\s+", " ", cleaned).strip()
+
+
+def _detect_monogram_letter(text: str) -> str:
+    m_quoted = re.search(
+        r"""['"]([A-Za-zÇĞİÖŞÜçğıöşü])['"]\s*(?:harf(?:i|ine|li)?|hafine)""",
+        text,
+        re.IGNORECASE,
+    )
+    if m_quoted:
+        return _turkish_upper(m_quoted.group(1))
+    m_upper = re.search(
+        r"\b([A-ZÇĞİÖŞÜ])\s*(?:harf(?:i|ine|li)?|hafine)\b",
+        text,
+    )
+    if m_upper:
+        return _turkish_upper(m_upper.group(1))
+    return ""
+
+
+def _detect_outer_frame_request(text: str) -> tuple[bool, str]:
+    lowered = text.lower()
+    frame_phrases = (
+        "dış çerçeve",
+        "dis cerceve",
+        "çerçeve içinde",
+        "cerceve icinde",
+        "çerçeve olsun",
+        "cerceve olsun",
+        "çerçeveli",
+        "cerceveli",
+        "altıgen çerçeve",
+        "altigen cerceve",
+        "daire çerçeve",
+        "kalkan çerçeve",
+        "rozet çerçeve",
+        "rozet içinde",
+        "border frame",
+        "outer frame",
+    )
+    if not any(phrase in lowered for phrase in frame_phrases):
+        return False, "none"
+    if any(k in lowered for k in ("altıgen", "altigen", "hexagon", "kalkan")):
+        return True, "hexagon"
+    return True, "circle"
+
+
+def _detect_text_warp_request(text: str) -> bool:
+    lowered = text.lower()
+    return any(
+        k in lowered
+        for k in ("kavis", "yay büküm", "yay bukum", "yay şeklinde", "eğri yazı", "arc", "warp")
+    )
+
+
+def _derive_harmonized_frame_fill(bg_hex: str) -> str:
+    h = bg_hex.lstrip("#")
+    if len(h) != 6:
+        return "#2A1F18"
+    try:
+        r, g, b = int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
+    except ValueError:
+        return "#2A1F18"
+    luma = 0.299 * r + 0.587 * g + 0.114 * b
+    delta = 18 if luma < 128 else -20
+    nr = max(0, min(255, r + delta))
+    ng = max(0, min(255, g + delta))
+    nb = max(0, min(255, b + delta))
+    return f"#{nr:02X}{ng:02X}{nb:02X}"
 
 
 def _strip_meta_draw_commands(text: str, *, keep_tarif_word: bool = False) -> str:
@@ -185,13 +308,14 @@ def _collect_substantive_user_context(
     if message.strip():
         raw_user_turns.append(message.strip())
 
-    combined_raw_lower = " ".join(raw_user_turns).lower()
-    has_culinary = any(k in combined_raw_lower for k in _CULINARY_KEYWORDS)
+    has_culinary = _is_culinary_context(" ".join(raw_user_turns))
 
     substantive_parts: list[str] = []
     seen_norm: set[str] = set()
     for turn in raw_user_turns:
-        cleaned = _strip_meta_draw_commands(turn, keep_tarif_word=has_culinary)
+        cleaned = _clean_verbose_color_specs(
+            _strip_meta_draw_commands(turn, keep_tarif_word=has_culinary)
+        )
         if not cleaned or len(cleaned) < 4:
             continue
         norm = cleaned.lower()
@@ -204,19 +328,18 @@ def _collect_substantive_user_context(
         return "modern geometric brand emblem icon, minimalist clean vector symbol"
 
     joined = " | ".join(substantive_parts)
-    # Gorsel modele yardimci temiz Ingilizce tasarım ipuclari ekle
     hints: list[str] = []
     j_lower = joined.lower()
     if "bukalemun" in j_lower:
-        hints.append("chameleon mascot")
-    if any(
-        k in j_lower for k in ("kutu oyunu", "masa oyunu", "masabaşı", "masabasi")
-    ):
-        hints.append("board game club emblem")
-    if "geometrik" in j_lower:
-        hints.append("geometric vector style")
-    if "minimal" in j_lower:
-        hints.append("minimalist clean silhouette")
+        hints.append("minimalist chameleon mascot")
+    if "altıgen" in j_lower or "altigen" in j_lower:
+        if "kuyru" in j_lower:
+            hints.append("tail shaped as a geometric hexagon")
+    if any(k in j_lower for k in ("minimal", "basit", "sade")):
+        hints.append("flat minimalist geometric vector mark, no extra scene props")
+    monogram = _detect_monogram_letter(joined)
+    if monogram:
+        hints.append(f"subtle {monogram}-shaped silhouette monogram")
     if hints:
         return f"{joined} ({', '.join(hints)})"
     return joined
@@ -271,20 +394,86 @@ def _extract_brand_title_from_text(text: str, scene_brand_name: str = "") -> str
         r"(?:adında|isimli)",
         r"(?:bu|marka(?:\s+adı)?(?:\s*[:=])?)\s+"
         r"([A-Za-zÇĞİÖŞÜçğıöşü0-9]+(?:\s+[A-Za-zÇĞİÖŞÜçğıöşü0-9]+){0,2})\s+"
-        r"kulübü",
+        r"kul[uü]{1,3}b[uü]{1,2}",
         r"marka\s+adı\s*[:=]\s*['\"]?([A-Za-zÇĞİÖŞÜçğıöşü0-9]+(?:\s+[A-Za-zÇĞİÖŞÜçğıöşü0-9]+){0,2})['\"]?",
     )
     for pat in patterns:
         m = re.search(pat, text, re.IGNORECASE)
         if m and m.group(1).strip():
-            candidate = m.group(1).strip()
+            candidate = _normalize_brand_title(m.group(1).strip())
             if candidate.lower() not in _BRAND_STOP_WORDS and len(candidate) >= 2:
                 return candidate
 
-    cleaned_scene_brand = scene_brand_name.strip()
+    cleaned_scene_brand = _normalize_brand_title(scene_brand_name)
     if cleaned_scene_brand and cleaned_scene_brand.lower() not in _BRAND_STOP_WORDS:
         return cleaned_scene_brand
     return ""
+
+
+def _resolve_bg_hex_from_text(text: str) -> str:
+    lowered = text.lower()
+    if any(k in lowered for k in ("koyu kahverengi", "kahverengi", "kahve rengi")):
+        return "#231710"
+    if any(k in lowered for k in ("siyah zemin", "simsiyah", "mat siyah")):
+        return "#0A0A0A"
+    if any(k in lowered for k in ("açık", "acik", "krem", "beyaz")):
+        return "#F8FAFC"
+    if any(k in lowered for k in ("lacivert", "gece mavisi")):
+        return "#0F172A"
+    return "#141418"
+
+
+def _build_deterministic_design_spec(
+    *,
+    full_context_text: str,
+    safe_scene: dict[str, Any],
+) -> dict[str, Any]:
+    scene_primary_hex = str(safe_scene.get("primaryHex") or "").strip()
+    has_valid_scene_hex = bool(re.match(r"^#[0-9a-fA-F]{6}$", scene_primary_hex))
+    fallback_hex = scene_primary_hex.upper() if has_valid_scene_hex else "#E8B204"
+
+    accent_hex = _extract_primary_hex_from_text(full_context_text, fallback_hex)
+    bg_hex = _resolve_bg_hex_from_text(full_context_text)
+    brand_title = _extract_brand_title_from_text(
+        full_context_text,
+        scene_brand_name=str(safe_scene.get("brandName") or ""),
+    )
+    rare_font = _pick_rare_font_for_context(full_context_text)
+    monogram = _detect_monogram_letter(full_context_text)
+    want_frame, frame_shape = _detect_outer_frame_request(full_context_text)
+    want_warp = _detect_text_warp_request(full_context_text)
+    is_minimal = any(
+        k in full_context_text.lower() for k in ("minimal", "basit", "sade", "temiz vektör")
+    )
+    wants_no_text = any(
+        k in full_context_text.lower()
+        for k in ("yazısız", "yazisiz", "metinsiz", "sadece simge", "sadece ikon")
+    )
+
+    neg_parts: list[str] = []
+    if not _is_culinary_context(full_context_text):
+        neg_parts.append("food, soup, cooking recipes, chefs, kitchens, painter easels")
+    if is_minimal:
+        neg_parts.append(
+            "board game table, dice, meeple pieces, cartoon scene, "
+            "cluttered background, 3D textures"
+        )
+
+    return {
+        "imagePromptEn": full_context_text[:2200],
+        "negativePromptEn": ", ".join(neg_parts),
+        "allowMonogramLetters": bool(monogram),
+        "monogramLetters": monogram,
+        "isMinimalVector": is_minimal,
+        "bgHex": bg_hex,
+        "accentHex": accent_hex,
+        "brandTitle": brand_title,
+        "includeBrandText": bool(brand_title) and not wants_no_text,
+        "wantOuterFrame": want_frame,
+        "outerFrameShape": frame_shape,
+        "wantTextWarp": want_warp,
+        "fontFamily": rare_font,
+    }
 
 
 def _split_generated_image_into_layers(
@@ -538,6 +727,118 @@ class DesignDirectorOrchestrator:
             "expert": overrides.get("expert") or settings.antigravity_expert_model,
             "execution": overrides.get("execution", ""),
         }
+
+    async def _synthesize_design_spec(
+        self,
+        *,
+        history: list[dict[str, str]] | None,
+        message: str,
+        full_context_text: str,
+        safe_scene: dict[str, Any],
+        model: str,
+    ) -> dict[str, Any]:
+        """Tum sohbeti okuyarak sifir-ekstra tasarim spesifikasyonu uretir."""
+        det_spec = _build_deterministic_design_spec(
+            full_context_text=full_context_text,
+            safe_scene=safe_scene,
+        )
+
+        convo_lines: list[str] = []
+        if isinstance(history, list):
+            for item in history[-24:]:
+                if not isinstance(item, dict):
+                    continue
+                role = item.get("role")
+                raw_content = str(item.get("content") or "").strip()
+                if role in ("user", "assistant") and raw_content:
+                    cleaned_msg = _clean_verbose_color_specs(raw_content)
+                    convo_lines.append(f"[{role.upper()}]: {cleaned_msg[:900]}")
+        if message.strip():
+            convo_lines.append(f"[USER]: {_clean_verbose_color_specs(message.strip())[:900]}")
+
+        convo_block = "\n".join(convo_lines)
+        scene_brand = str(safe_scene.get("brandName") or "").strip()
+        try:
+            resp = await self._proxy_client.chat_completions(
+                [
+                    {"role": "system", "content": _ART_DIRECTOR_SPEC_SYSTEM_PROMPT},
+                    {
+                        "role": "user",
+                        "content": (
+                            f"Mod: {safe_scene.get('mode', 'free')} | "
+                            f"Panel Marka Adi: {scene_brand or '(yok)'}\n"
+                            f"Konusma Gecmisi:\n{convo_block}"
+                        ),
+                    },
+                ],
+                model=model,
+            )
+        except ProviderError:
+            return det_spec
+
+        choices = resp.get("choices")
+        if not isinstance(choices, list) or not choices:
+            return det_spec
+        msg_obj = choices[0].get("message", {}) if isinstance(choices[0], dict) else {}
+        content = str(msg_obj.get("content") or "").strip()
+        if not content:
+            return det_spec
+
+        # Kod blogu icindeyse JSON'u cikar
+        json_match = re.search(r"\{[\s\S]*\}", content)
+        if not json_match:
+            return det_spec
+        try:
+            parsed = json.loads(json_match.group(0))
+        except ValueError:
+            return det_spec
+        if not isinstance(parsed, dict) or not parsed.get("imagePromptEn"):
+            return det_spec
+
+        merged = dict(det_spec)
+        llm_prompt = str(parsed.get("imagePromptEn") or "").strip()
+        if llm_prompt:
+            merged["imagePromptEn"] = llm_prompt[:2200]
+        llm_neg = str(parsed.get("negativePromptEn") or "").strip()
+        if llm_neg:
+            merged["negativePromptEn"] = (
+                f"{llm_neg}, {det_spec['negativePromptEn']}".strip(", ")
+                if det_spec["negativePromptEn"]
+                else llm_neg
+            )
+
+        if isinstance(parsed.get("allowMonogramLetters"), bool):
+            merged["allowMonogramLetters"] = (
+                parsed["allowMonogramLetters"] or det_spec["allowMonogramLetters"]
+            )
+        llm_mono = str(parsed.get("monogramLetters") or "").strip()
+        if llm_mono and len(llm_mono) <= 4:
+            merged["monogramLetters"] = _turkish_upper(llm_mono)
+
+        if isinstance(parsed.get("isMinimalVector"), bool):
+            merged["isMinimalVector"] = parsed["isMinimalVector"] or det_spec["isMinimalVector"]
+
+        for key in ("bgHex", "accentHex"):
+            val = str(parsed.get(key) or "").strip()
+            if re.match(r"^#[0-9a-fA-F]{6}$", val):
+                merged[key] = val.upper()
+
+        llm_brand = _normalize_brand_title(str(parsed.get("brandTitle") or ""))
+        if llm_brand and llm_brand.lower() not in _BRAND_STOP_WORDS:
+            merged["brandTitle"] = llm_brand
+        if isinstance(parsed.get("includeBrandText"), bool):
+            merged["includeBrandText"] = parsed["includeBrandText"] and bool(merged["brandTitle"])
+
+        # Kullanici acikca cerceve veya bukum istemediyse LLM tek basina ekstra katman uydurmasin
+        merged["wantOuterFrame"] = bool(det_spec["wantOuterFrame"])
+        if merged["wantOuterFrame"] and parsed.get("outerFrameShape") in ("hexagon", "circle"):
+            merged["outerFrameShape"] = str(parsed["outerFrameShape"])
+        merged["wantTextWarp"] = bool(det_spec["wantTextWarp"])
+
+        llm_font = str(parsed.get("fontFamily") or "").strip()
+        if llm_font and llm_font in _RARE_DISPLAY_FONTS:
+            merged["fontFamily"] = llm_font
+        return merged
 
     async def _classify_intent(
         self,
@@ -827,37 +1128,53 @@ class DesignDirectorOrchestrator:
         if should_gen_image:
             canvas_w = int(safe_scene.get("width") or 1920)
             canvas_h = int(safe_scene.get("height") or 1080)
-            scene_primary_hex = str(safe_scene.get("primaryHex") or "").strip()
-            has_valid_scene_hex = bool(re.match(r"^#[0-9a-fA-F]{6}$", scene_primary_hex))
-            fallback_hex = scene_primary_hex if has_valid_scene_hex else "#E8B204"
-            accent_hex = _extract_primary_hex_from_text(full_context_text, fallback_hex)
-            brand_title = _extract_brand_title_from_text(
-                full_context_text,
-                scene_brand_name=str(safe_scene.get("brandName") or ""),
+            spec = await self._synthesize_design_spec(
+                history=history,
+                message=message,
+                full_context_text=full_context_text,
+                safe_scene=safe_scene,
+                model=selected_model,
             )
-            rare_font = _pick_rare_font_for_context(full_context_text)
-            bg_hex = "#0F172A"
-            if any(k in full_context_text.lower() for k in ("kahve", "kahverengi")):
-                bg_hex = "#231710"
-            elif any(k in full_context_text.lower() for k in ("açık", "acik", "krem", "beyaz")):
-                bg_hex = "#F8FAFC"
+            accent_hex = spec["accentHex"]
+            bg_hex = spec["bgHex"]
+            brand_title = spec["brandTitle"] if spec.get("includeBrandText", True) else ""
+            rare_font = spec["fontFamily"]
+            subject_brief = str(spec["imagePromptEn"] or full_context_text)[:2200]
+            neg_prompt = str(spec.get("negativePromptEn") or "").strip()
 
-            is_culinary = any(k in full_context_text.lower() for k in _CULINARY_KEYWORDS)
-            negative_guard = (
-                ""
-                if is_culinary
+            if spec.get("allowMonogramLetters") and spec.get("monogramLetters"):
+                mono = spec["monogramLetters"]
+                letter_rule = (
+                    f"Integrate subtle geometric '{mono}' monogram form into the emblem "
+                    "silhouette ONLY; STRICTLY NO FULL WORDS, NO BRAND NAME TEXT, NO SLOGANS."
+                )
+            else:
+                letter_rule = "STRICTLY NO TEXT, NO LETTERS, NO WORDS."
+
+            style_rule = (
+                "Flat minimalist geometric vector logo symbol ONLY, crisp solid/two-tone "
+                "silhouette, clean minimal shapes, negative space craftsmanship, NOT a cartoon "
+                "illustration, NO detailed scene."
+                if spec.get("isMinimalVector")
                 else (
-                    "Do NOT depict food, soup, cooking recipes, chefs, "
-                    "kitchens, or painter easels. "
+                    "Crisp vector-style emblem silhouette, clean edges, "
+                    "high contrast, studio quality."
                 )
             )
+            frame_rule = (
+                f"Isolated central emblem with {spec.get('outerFrameShape', 'geometric')} border "
+                "integrated cleanly"
+                if spec.get("wantOuterFrame")
+                else "Isolated central mark ONLY, NO OUTER BORDER FRAME, NO BACKGROUND BADGE"
+            )
+            neg_clause = f" Strictly AVOID: {neg_prompt}." if neg_prompt else ""
+
             img_prompt = (
-                "Isolated central mascot/subject illustration ONLY, STRICTLY NO TEXT, NO LETTERS, "
-                "NO BORDER FRAME, centered on flat solid #0F172A backdrop. "
-                f"Primary accent color {accent_hex}. {negative_guard}"
-                f"Subject brief: {full_context_text[:700]}. "
-                "Crisp vector-style silhouette, clean edges, high contrast, "
-                "studio quality, no watermark."
+                f"{frame_rule}, {letter_rule} "
+                f"Centered on flat solid {bg_hex} backdrop with zero text labels. "
+                f"Primary color {accent_hex}.{neg_clause} "
+                f"Design specification: {subject_brief}. "
+                f"{style_rule} No watermark."
             )
             try:
                 img_res = await self._proxy_client.generate_image(img_prompt)
@@ -865,9 +1182,7 @@ class DesignDirectorOrchestrator:
                 data_uri = f"data:{img_res.mime_type};base64,{img_b64}"
                 size = max(240, min(canvas_w, canvas_h) - 240)
                 img_x = max(0, (canvas_w - size) // 2)
-                img_y = max(
-                    20, (canvas_h - size) // 2 - (40 if (brand_title or mode == "logo") else 0)
-                )
+                img_y = max(20, (canvas_h - size) // 2 - (44 if brand_title else 0))
 
                 subject_rgba = cutout_solid_backdrop_and_refine(
                     img_res.image_bytes, crop_to_alpha=True
@@ -896,56 +1211,42 @@ class DesignDirectorOrchestrator:
                 ]
 
                 if subject_rgba is not None:
-                    frame_kind = (
-                        "hexagon"
-                        if any(
-                            k in full_context_text.lower()
-                            for k in (
-                                "altıgen",
-                                "altigen",
-                                "hexagon",
-                                "kalkan",
-                                "oyun",
-                                "kulüp",
-                                "kulub",
-                                "rozet",
-                                "arması",
-                                "armasi",
-                            )
+                    if spec.get("wantOuterFrame"):
+                        frame_kind = (
+                            "hexagon" if spec.get("outerFrameShape") == "hexagon" else "circle"
                         )
-                        else "circle"
-                    )
-                    frame_fill = "#1E293B" if bg_hex != "#F8FAFC" else "#E2E8F0"
-                    img_commands.append(
-                        {
-                            "commandId": "layer.create",
-                            "params": {
-                                "name": "Dış Çerçeve",
-                                "type": "shape",
-                                "semanticRole": "outer_frame",
-                                "x": img_x,
-                                "y": img_y,
-                                "width": size,
-                                "height": size,
-                                "data": {
-                                    "shapeKind": frame_kind,
-                                    "shape": frame_kind,
+                        frame_fill = _derive_harmonized_frame_fill(bg_hex)
+                        img_commands.append(
+                            {
+                                "commandId": "layer.create",
+                                "params": {
+                                    "name": "Dış Çerçeve",
+                                    "type": "shape",
+                                    "semanticRole": "outer_frame",
+                                    "x": img_x,
+                                    "y": img_y,
                                     "width": size,
                                     "height": size,
-                                    "fillHex": frame_fill,
-                                    "strokeHex": accent_hex,
-                                    "strokeWidth": 6,
+                                    "data": {
+                                        "shapeKind": frame_kind,
+                                        "shape": frame_kind,
+                                        "width": size,
+                                        "height": size,
+                                        "fillHex": frame_fill,
+                                        "strokeHex": accent_hex,
+                                        "strokeWidth": 6,
+                                    },
                                 },
-                            },
-                        }
-                    )
+                            }
+                        )
 
                     src_h, src_w = subject_rgba.shape[:2]
-                    max_sub_dim = max(64, int(round(size * 0.78)))
+                    ratio = 0.78 if spec.get("wantOuterFrame") else 0.92
+                    max_sub_dim = max(64, int(round(size * ratio)))
                     scale = min(max_sub_dim / max(1, src_w), max_sub_dim / max(1, src_h))
                     sub_w = max(16, int(round(src_w * scale)))
                     sub_h = max(16, int(round(src_h * scale)))
-                    sub_x = max(0, img_x + (size - sub_w) // 2)
+                    sub_x = max(0, (canvas_w - sub_w) // 2)
                     sub_y = max(0, img_y + (size - sub_h) // 2)
                     clean_b64 = encode_rgba_to_png_b64(subject_rgba)
 
@@ -972,8 +1273,10 @@ class DesignDirectorOrchestrator:
                     )
 
                     if brand_title:
-                        display_title = brand_title.upper()
+                        display_title = _turkish_upper(brand_title)
                         text_layer_id = f"text-brand-{cid[:8]}"
+                        bounds_w = min(canvas_w - 120, max(560, len(display_title) * 46))
+                        text_x = max(40, (canvas_w - bounds_w) // 2)
                         img_commands.append(
                             {
                                 "commandId": "text.create",
@@ -981,19 +1284,19 @@ class DesignDirectorOrchestrator:
                                     "layerId": text_layer_id,
                                     "name": brand_title or display_title,
                                     "text": display_title,
-                                    "x": max(80, canvas_w // 2 - 260),
+                                    "x": text_x,
                                     "y": min(canvas_h - 60, img_y + size + 28),
+                                    "boundsWidth": bounds_w,
+                                    "align": "center",
                                     "fontSize": 56,
                                     "fontFamily": rare_font,
                                     "fontWeight": "700",
                                     "color": accent_hex,
+                                    "colorHex": accent_hex,
                                 },
                             }
                         )
-                        if mode == "logo" or any(
-                            k in full_context_text.lower()
-                            for k in ("kavis", "yay", "arc", "warp", "logo")
-                        ):
+                        if spec.get("wantTextWarp"):
                             img_commands.append(
                                 {
                                     "commandId": "text.warp_edge",
@@ -1028,18 +1331,24 @@ class DesignDirectorOrchestrator:
                         }
                     )
                     if brand_title:
+                        display_title = _turkish_upper(brand_title)
+                        bounds_w = min(canvas_w - 120, max(560, len(display_title) * 46))
+                        text_x = max(40, (canvas_w - bounds_w) // 2)
                         img_commands.append(
                             {
                                 "commandId": "text.create",
                                 "params": {
                                     "name": brand_title,
-                                    "text": brand_title.upper(),
-                                    "x": max(80, canvas_w // 2 - 260),
+                                    "text": display_title,
+                                    "x": text_x,
                                     "y": min(canvas_h - 40, img_y + size + 36),
+                                    "boundsWidth": bounds_w,
+                                    "align": "center",
                                     "fontSize": 56,
                                     "fontFamily": rare_font,
                                     "fontWeight": "700",
                                     "color": accent_hex,
+                                    "colorHex": accent_hex,
                                 },
                             }
                         )

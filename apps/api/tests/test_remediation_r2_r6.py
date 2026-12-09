@@ -175,35 +175,49 @@ async def test_r2_hybrid_orchestrator_isolated_subject_and_native_layers(
     )
 
     assert len(captured_image_prompts) == 1
-    assert "STRICTLY NO TEXT, NO LETTERS, NO BORDER FRAME" in captured_image_prompts[0]
-    assert "#0F172A" in captured_image_prompts[0]
+    assert "STRICTLY NO TEXT, NO LETTERS" in captured_image_prompts[0]
+    assert "NO OUTER BORDER FRAME" in captured_image_prompts[0]
 
     patch = res["ghostPatch"]
     assert patch is not None
     cmds = patch["commands"]
 
+    # Istenmeyen dis cerceve ve yazi bukumu otomatik eklenmemeli
     assert cmds[0]["commandId"] == "layer.create"
     assert cmds[0]["params"]["semanticRole"] == "background"
     assert cmds[0]["params"]["type"] == "shape"
 
     assert cmds[1]["commandId"] == "layer.create"
-    assert cmds[1]["params"]["semanticRole"] == "outer_frame"
-    assert cmds[1]["params"]["type"] == "shape"
-    assert cmds[1]["params"]["data"]["shapeKind"] == "hexagon"
-
-    assert cmds[2]["commandId"] == "layer.create"
-    assert cmds[2]["params"]["semanticRole"] == "subject"
-    assert cmds[2]["params"]["type"] == "raster"
-    decoded_subj = _decode_b64_rgba(cmds[2]["params"]["data"]["imageB64"])
+    assert cmds[1]["params"]["semanticRole"] == "subject"
+    assert cmds[1]["params"]["type"] == "raster"
+    decoded_subj = _decode_b64_rgba(cmds[1]["params"]["data"]["imageB64"])
     assert int(decoded_subj[0, 0, 3]) == 0
     assert int(decoded_subj[decoded_subj.shape[0] // 2, decoded_subj.shape[1] // 2, 3]) == 255
 
-    assert cmds[3]["commandId"] == "text.create"
-    assert cmds[3]["params"]["color"] == "#E8B204"
-    assert cmds[3]["params"]["fontFamily"] == "Cinzel Decorative"
+    assert cmds[2]["commandId"] == "text.create"
+    assert cmds[2]["params"]["color"] == "#E8B204"
+    assert cmds[2]["params"]["colorHex"] == "#E8B204"
+    assert cmds[2]["params"]["align"] == "center"
+    assert cmds[2]["params"]["fontFamily"] == "Cinzel Decorative"
+    assert len(cmds) == 3
 
-    assert cmds[4]["commandId"] == "text.warp_edge"
-    assert cmds[4]["params"]["layerId"] == cmds[3]["params"]["layerId"]
+    # Acikca altigen dis cerceve ve yay bukum istendiginde ise uyumlu tonda eklenmeli
+    res_with_frame = await orchestrator.run_turn(
+        project_id="proj-hybrid-frame",
+        message="Altıgen dış çerçeve içinde kavisli yay yazılı logo çiz",
+        history=[
+            {
+                "role": "user",
+                "content": "bu Masabaşı adında kutu oyunu kulübü #E8B204 bukalemun maskot logo",
+            }
+        ],
+        scene_json={"mode": "logo", "width": 1920, "height": 1080, "layers": []},
+    )
+    f_cmds = res_with_frame["ghostPatch"]["commands"]
+    assert f_cmds[1]["params"]["semanticRole"] == "outer_frame"
+    assert f_cmds[1]["params"]["data"]["shapeKind"] == "hexagon"
+    assert f_cmds[1]["params"]["data"]["fillHex"] != "#1E293B"
+    assert f_cmds[4]["commandId"] == "text.warp_edge"
 
 
 @pytest.mark.asyncio
@@ -527,7 +541,7 @@ async def test_director_strips_recipe_meta_preserves_long_user_history_and_avoid
     prompt_used = captured_prompts[0]
     assert "bukalemun" in prompt_used.lower()
     assert "chameleon mascot" in prompt_used.lower()
-    assert "do not depict food, soup, cooking recipes" in prompt_used.lower()
+    assert "food, soup, cooking recipes" in prompt_used.lower()
     assert "bu tarifi şimdi tuvale çiz" not in prompt_used.lower()
 
     patch = res["ghostPatch"]
@@ -599,3 +613,107 @@ def test_ws_session_forwards_history_to_orchestrator(
     assert captured_histories[0] == [
         {"role": "user", "content": "Masabaşı Kulübü bukalemun logosu"}
     ]
+
+
+@pytest.mark.asyncio
+async def test_exact_masabasi_minimal_chameleon_hex_tail_no_extras(
+    db_session_factory: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured_prompts: list[str] = []
+    icon_b64 = _make_subject_on_solid_backdrop(120, (35, 23, 16), (232, 178, 4))
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if ":generateContent" in url:
+            body = json.loads(request.content.decode("utf-8"))
+            captured_prompts.append(str(body["contents"][0]["parts"][0]["text"]))
+            return httpx.Response(
+                200,
+                json={
+                    "candidates": [
+                        {
+                            "content": {
+                                "parts": [
+                                    {"inlineData": {"mimeType": "image/png", "data": icon_b64}}
+                                ]
+                            }
+                        }
+                    ]
+                },
+            )
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "message": {
+                            "role": "assistant",
+                            "content": '{"intent": "edit", "complexity": "routine"}',
+                        }
+                    }
+                ]
+            },
+        )
+
+    log_repo = LogRepository(session_factory=db_session_factory)
+    monkeypatch.setattr("api.core.observability.LogRepository", lambda: log_repo)
+    proxy = AntigravityProxyClient(transport=httpx.MockTransport(handler), log_repo=log_repo)
+    orchestrator = DesignDirectorOrchestrator(proxy_client=proxy, log_repo=log_repo)
+
+    msg1 = (
+        "Ben bir logo yapmak istiyorum bu Masabaşı kuluübü adında bir kutu oyunu kulübünün "
+        "logosu olucak.\nana rengimiz altın sarısı yada hardal sarısı gibi bişey\n"
+        "Ana Ton (Ortalama):\nHEX: #E8B204\nRGB: 232, 178, 4\nCMYK: 0%, 23%, 98%, 9%\n"
+        "HSL: 46°, 97%, 46%\nIşık Alan Parlak Kısımlar: #F2C108 (Canlı Altın Sarısı)\n"
+        "Gölgeli / Dokulu Kısımlar: #D19800 (Koyu Hardal / Kehribar Sarısı)\n"
+        "minimal ve basit bir görünüm istiyorum nasıl bir logo yapabilirim"
+    )
+    msg2 = (
+        "2. Minimal Bukalemun Maskotu iyi bir fikir öyle yapmalı. belki masada bir bukalemun "
+        "olabilir. ve melki bir şekilde masa yada bukalemunda M hafine benzer bişey yapabiliriz"
+    )
+    msg3 = (
+        "Logoyu **koyu kahverengi** zemin üzerine altın sarısı ağırlıklı yapalım\n\n"
+        "kuyruğuda altıgen olsun."
+    )
+
+    res = await orchestrator.run_turn(
+        project_id="proj-masabasi-exact",
+        message=msg3,
+        history=[
+            {"role": "user", "content": msg1},
+            {"role": "assistant", "content": "2. Minimal Bukalemun Maskotu önerebilirim."},
+            {"role": "user", "content": msg2},
+            {"role": "assistant", "content": "Detayları netleştirelim."},
+        ],
+        scene_json={
+            "mode": "logo",
+            "width": 1920,
+            "height": 1080,
+            "layers": [],
+            "brandName": "Masabaşı kuluübü",
+        },
+    )
+
+    assert len(captured_prompts) == 1
+    p = captured_prompts[0]
+    assert "kuyruğuda altıgen" in p.lower()
+    assert "M" in p
+    assert "strictly no letters" not in p.lower()
+    assert "#231710" in p
+    assert "#0f172a" not in p.lower()
+    assert "food, soup, cooking recipes" in p.lower()
+    assert "no outer border frame" in p.lower()
+
+    cmds = res["ghostPatch"]["commands"]
+    roles = [c["params"].get("semanticRole") for c in cmds]
+    assert "outer_frame" not in roles
+    assert not any(c["commandId"] == "text.warp_edge" for c in cmds)
+
+    assert cmds[0]["params"]["data"]["fillHex"] == "#231710"
+    text_cmd = next(c for c in cmds if c["commandId"] == "text.create")
+    assert text_cmd["params"]["text"] == "MASABAŞI KULÜBÜ"
+    assert text_cmd["params"]["color"] == "#E8B204"
+    assert text_cmd["params"]["colorHex"] == "#E8B204"
+    assert text_cmd["params"]["align"] == "center"

@@ -890,5 +890,27 @@ describe('OtoResim Remediation R1–R6 End-to-End Integration Suite', () => {
       expect(useAgentStore.getState().messages).toHaveLength(0);
       expect(useAgentStore.getState().pendingPatch).toBeNull();
     });
+
+    // text.create hem color hem colorHex ile altın rengini (#E8B204) ve center hizalamayı korumalı
+    useStudioStore.getState().dispatchCommand({
+      actor: 'ai_agent',
+      commandId: 'text.create',
+      params: {
+        text: 'MASABAŞI KULÜBÜ',
+        x: 560,
+        y: 860,
+        boundsWidth: 800,
+        align: 'center',
+        fontFamily: 'Cinzel Decorative',
+        fontSize: 56,
+        color: '#E8B204',
+      },
+    });
+    const textLayer = useStudioStore
+      .getState()
+      .document.layers.find((l) => l.type === 'text' && l.data?.text === 'MASABAŞI KULÜBÜ');
+    expect(textLayer?.data?.colorHex).toBe('#E8B204');
+    expect(textLayer?.data?.align).toBe('center');
+    expect(textLayer?.data?.boundsWidth).toBe(800);
   });
 });
