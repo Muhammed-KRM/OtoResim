@@ -1,6 +1,8 @@
 """3 vitesli Tasarim Yonetmeni Orkestratoru (T14)."""
 
+import base64
 import json
+import re
 import time
 from collections.abc import Awaitable, Callable
 from typing import Any
@@ -26,8 +28,101 @@ _DIRECTOR_SYSTEM_PROMPT = (
     "60-30-10 renk dengesi, gorsel hiyerarsi ve katman temizligini gozet. "
     "ONEMLI: Arka plan/zemin dikdortgenini HER ZAMAN ilk katman olarak (en alta) ekle; "
     "logo, ikon ve yazilari ondan sonra ust katmanlara yerlestir. "
+    "TIPOGRAFI KURALI: Arial, Roboto, Montserrat, Open Sans, Helvetica gibi asiri yaygin "
+    "fontlari ASLA kullanma. Markanin ruhuna uygun nadir/ozgun fontlar sec "
+    "(Cinzel Decorative, Syne, Unbounded, Bricolage Grotesque, Chakra Petch, Marcellus, "
+    "Fraunces, Philosopher, Cormorant Garamond, Audiowide). "
     "Arac cagirirken bile mutlaka kullaniciya ne tasarladigini 1-2 sade Turkce cumleyle acikla."
 )
+
+_RARE_DISPLAY_FONTS: tuple[str, ...] = (
+    "Cinzel Decorative",
+    "Marcellus",
+    "Unbounded",
+    "Syne",
+    "Bricolage Grotesque",
+    "Chakra Petch",
+    "Fraunces",
+    "Philosopher",
+    "Cormorant Garamond",
+    "Audiowide",
+)
+
+_IMAGE_GEN_KEYWORDS = (
+    "logo",
+    "maskot",
+    "bukalemun",
+    "amblem",
+    "rozet",
+    "armasi",
+    "arması",
+    "illüstrasyon",
+    "illustrasyon",
+    "karakter",
+    "gorsel uret",
+    "görsel üret",
+)
+
+_DRAW_ACTION_KEYWORDS = (
+    "ciz",
+    "çiz",
+    "uret",
+    "üret",
+    "olustur",
+    "oluştur",
+    "tasarla",
+    "yap",
+)
+
+
+def _should_generate_image_asset(
+    message: str,
+    mode: str,
+    history: list[dict[str, str]] | None,
+) -> bool:
+    lowered = message.strip().lower()
+    has_draw_action = any(k in lowered for k in _DRAW_ACTION_KEYWORDS)
+    if not has_draw_action:
+        return False
+    combined = lowered
+    if isinstance(history, list):
+        recent = " ".join(str(h.get("content") or "").lower() for h in history[-4:])
+        combined = f"{recent} {lowered}"
+    if mode in ("logo", "character"):
+        return True
+    return any(k in combined for k in _IMAGE_GEN_KEYWORDS)
+
+
+def _pick_rare_font_for_context(context_text: str) -> str:
+    lowered = context_text.lower()
+    if any(
+        k in lowered
+        for k in ("resmi", "kurumsal", "klasik", "saray", "kulup", "kulüb", "oyun")
+    ):
+        return "Cinzel Decorative"
+    if any(k in lowered for k in ("bilim", "teknoloji", "siber", "oyuncu", "espor")):
+        return "Chakra Petch"
+    if any(k in lowered for k in ("minimal", "modern", "geometrik")):
+        return "Unbounded"
+    return _RARE_DISPLAY_FONTS[0]
+
+
+def _extract_primary_hex_from_text(text: str, fallback: str = "#E8B204") -> str:
+    m = re.search(r"#([0-9a-fA-F]{6})\b", text)
+    return f"#{m.group(1).upper()}" if m else fallback
+
+
+def _extract_brand_title_from_text(text: str) -> str:
+    m = re.search(
+        r"(?:bu|marka(?:\s+adı)?(?:\s*[:=])?)\s+"
+        r"([A-Za-zÇĞİÖŞÜçğıöşü0-9]+(?:\s+[A-Za-zÇĞİÖŞÜçğıöşü0-9]+){0,2})\s+"
+        r"(?:adında|isimli|kulübü)",
+        text,
+        re.IGNORECASE,
+    )
+    if m and m.group(1).strip():
+        return m.group(1).strip()
+    return ""
 
 _DISCOVER_SYSTEM_PROMPT = (
     "Sen OtoResim'in AI Tasarim Danismanisin. Kullanici henuz fikir/oneri soruyor veya tasarim "
@@ -354,7 +449,12 @@ class DesignDirectorOrchestrator:
             layer_count=layer_count,
             light_model=gears["light"],
         )
+        mode = str(safe_scene.get("mode") or "free")
         is_discovery = _is_advice_discovery_request(message, intent_info)
+        should_gen_image = (
+            not is_discovery
+            and _should_generate_image_asset(message, mode, history)
+        )
         selected_model = self._select_execution_model(
             gears=gears,
             layer_count=layer_count,
@@ -371,6 +471,117 @@ class DesignDirectorOrchestrator:
                     "correlationId": cid,
                 }
             )
+
+        history_text = " ".join(
+            str(h.get("content") or "")
+            for h in (history or [])[-8:]
+            if isinstance(h, dict)
+        )
+        full_context_text = f"{history_text}\n{message}".strip()
+
+        if should_gen_image:
+            canvas_w = int(safe_scene.get("width") or 1920)
+            canvas_h = int(safe_scene.get("height") or 1080)
+            accent_hex = _extract_primary_hex_from_text(full_context_text, "#E8B204")
+            brand_title = _extract_brand_title_from_text(full_context_text)
+            rare_font = _pick_rare_font_for_context(full_context_text)
+            bg_hex = "#0F172A"
+            if any(k in full_context_text.lower() for k in ("kahve", "kahverengi")):
+                bg_hex = "#231710"
+            elif any(k in full_context_text.lower() for k in ("açık", "acik", "krem", "beyaz")):
+                bg_hex = "#F8FAFC"
+
+            img_prompt = (
+                "Professional minimalist vector emblem mascot logo artwork, centered on a solid "
+                f"{bg_hex} background. Primary accent color {accent_hex}. "
+                f"Design brief: {full_context_text[:900]}. "
+                "Crisp geometric shapes, clean silhouettes, high contrast, studio quality, "
+                "bespoke typography style, no blurry text, no watermark."
+            )
+            try:
+                img_res = await self._proxy_client.generate_image(img_prompt)
+                img_b64 = base64.b64encode(img_res.image_bytes).decode("ascii")
+                data_uri = f"data:{img_res.mime_type};base64,{img_b64}"
+                size = min(canvas_w, canvas_h) - 180
+                img_x = max(0, (canvas_w - size) // 2)
+                img_y = max(20, (canvas_h - size) // 2 - (40 if brand_title else 0))
+
+                img_commands: list[dict[str, Any]] = [
+                    {
+                        "commandId": "layer.create",
+                        "params": {
+                            "name": "Zemin Arka Plan",
+                            "type": "shape",
+                            "semanticRole": "background",
+                            "x": 0,
+                            "y": 0,
+                            "width": canvas_w,
+                            "height": canvas_h,
+                            "data": {"width": canvas_w, "height": canvas_h, "fillHex": bg_hex},
+                        },
+                    },
+                    {
+                        "commandId": "layer.create",
+                        "params": {
+                            "name": f"{brand_title or 'AI'} Logo Görseli",
+                            "type": "raster",
+                            "semanticRole": "subject",
+                            "x": img_x,
+                            "y": img_y,
+                            "width": size,
+                            "height": size,
+                            "data": {
+                                "width": size,
+                                "height": size,
+                                "imageB64": img_b64,
+                                "mimeType": img_res.mime_type,
+                                "dataUri": data_uri,
+                            },
+                        },
+                    },
+                ]
+                if brand_title:
+                    img_commands.append(
+                        {
+                            "commandId": "text.create",
+                            "params": {
+                                "name": brand_title,
+                                "text": brand_title.upper(),
+                                "x": max(80, canvas_w // 2 - 260),
+                                "y": min(canvas_h - 60, img_y + size + 58),
+                                "fontSize": 56,
+                                "fontFamily": rare_font,
+                                "fontWeight": "700",
+                                "colorHex": accent_hex,
+                            },
+                        }
+                    )
+
+                ghost_patch = build_ghost_patch(
+                    img_commands,
+                    summary=f"{brand_title or 'Özel'} AI Logo Taslağı",
+                    rationale=(
+                        f"{img_res.model_name} ile üretildi; tipografi için nadir "
+                        f"'{rare_font}' fontu ve {accent_hex} vurgu rengi uygulandı."
+                    ),
+                    canvas_width=canvas_w,
+                    canvas_height=canvas_h,
+                )
+                return {
+                    "reply": (
+                        f"İsteğiniz doğrultusunda ({accent_hex} ana renk, {bg_hex} zemin ve "
+                        f"nadir '{rare_font}' yazı tipiyle) görsel tasarım oluşturuldu. "
+                        "Tuvalde inceleyip 'Onayla ve Uygula' veya 'Vazgeç' diyebilirsiniz."
+                    ),
+                    "ghostPatch": ghost_patch,
+                    "clarificationOptions": [],
+                    "executedVerification": False,
+                    "modelUsed": img_res.model_name,
+                    "correlationId": cid,
+                }
+            except ProviderError:
+                # Gorsel uretim modeli mevcut degilse standart arac orkestrasyonuna dus
+                pass
 
         scene_summary = json.dumps(
             {

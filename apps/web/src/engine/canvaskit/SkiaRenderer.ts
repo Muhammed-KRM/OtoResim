@@ -431,6 +431,10 @@ export class SkiaRenderer {
   private disposed = false;
   private onContextLostHandler: ((e: Event) => void) | null = null;
   private onContextRestoredHandler: (() => void) | null = null;
+  private readonly decodedImageCache = new Map<string, HTMLImageElement>();
+  private readonly requestedFontFamilies = new Set<string>();
+  private lastSceneRef: SceneDocument | null = null;
+  private lastSelectedId: string | null | undefined = null;
 
   constructor(canvas?: HTMLCanvasElement | null, options?: SkiaRendererOptions) {
     this.canvasEl = canvas ?? null;
@@ -470,6 +474,70 @@ export class SkiaRenderer {
     }
     this.backend = 'fallback_2d';
     return this.backend;
+  }
+
+  private triggerAsyncRedraw(): void {
+    if (this.disposed) return;
+    const doc = this.renderLoopGetter?.() ?? this.lastSceneRef;
+    if (doc) {
+      this.renderScene(doc, { selectedLayerId: this.lastSelectedId });
+    }
+  }
+
+  private ensureGoogleFontLoaded(fontFamily: string): void {
+    if (typeof document === 'undefined' || !fontFamily) return;
+    const clean = fontFamily.replace(/["']/g, '').trim();
+    if (
+      !clean ||
+      /^(sans-serif|serif|monospace|system-ui|arial|helvetica|roboto|inter|montserrat)$/i.test(clean)
+    ) {
+      return;
+    }
+    if (this.requestedFontFamilies.has(clean)) return;
+    this.requestedFontFamilies.add(clean);
+
+    const id = `otoresim-gfont-${clean.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`;
+    if (!document.getElementById(id) && document.head) {
+      const link = document.createElement('link');
+      link.id = id;
+      link.rel = 'stylesheet';
+      link.href = `https://fonts.googleapis.com/css2?family=${encodeURIComponent(clean).replace(/%20/g, '+')}:wght@400;600;700;800&display=swap`;
+      document.head.appendChild(link);
+    }
+    if (document.fonts && typeof document.fonts.load === 'function') {
+      void document.fonts
+        .load(`700 32px "${clean}"`)
+        .then(() => this.triggerAsyncRedraw())
+        .catch(() => {});
+    }
+  }
+
+  private resolveRasterImageElement(data: Record<string, unknown>): HTMLImageElement | null {
+    if (typeof Image === 'undefined') return null;
+    const rawDataUri =
+      (typeof data.dataUri === 'string' && data.dataUri.trim()) ||
+      (typeof data.src === 'string' && data.src.trim()) ||
+      '';
+    const rawB64 =
+      (typeof data.imageB64 === 'string' && data.imageB64.trim()) ||
+      (typeof data.pngB64 === 'string' && data.pngB64.trim()) ||
+      '';
+    const mime = typeof data.mimeType === 'string' && data.mimeType ? data.mimeType : 'image/png';
+    const src = rawDataUri || (rawB64 ? `data:${mime};base64,${rawB64}` : '');
+    if (!src) return null;
+
+    const cached = this.decodedImageCache.get(src);
+    if (cached) {
+      return cached.complete && cached.naturalWidth > 0 ? cached : null;
+    }
+
+    const img = new Image();
+    img.onload = () => {
+      this.triggerAsyncRedraw();
+    };
+    img.src = src;
+    this.decodedImageCache.set(src, img);
+    return img.complete && img.naturalWidth > 0 ? img : null;
   }
 
   private createSkiaSurface(): { surface: any; backend: 'canvaskit_webgl' | 'canvaskit_cpu' } | null {
@@ -580,6 +648,8 @@ export class SkiaRenderer {
     doc: SceneDocument,
     options?: { selectedLayerId?: string | null },
   ): RenderStats {
+    this.lastSceneRef = doc;
+    this.lastSelectedId = options?.selectedLayerId ?? null;
     const t0 = nowMs();
     let layerCount = 0;
 
@@ -835,8 +905,8 @@ export class SkiaRenderer {
         const text = typeof data.text === 'string' ? data.text : layer.name;
         const fontSize = typeof data.fontSize === 'number' ? data.fontSize : 32;
         const boundsWidth = typeof data.boundsWidth === 'number' ? data.boundsWidth : Math.max(400, text.length * fontSize * 0.72);
-        const fontFamily = typeof data.fontFamily === 'string' ? data.fontFamily : 'sans-serif';
-        const fontWeight = typeof data.fontWeight === 'string' ? data.fontWeight : '600';
+        const fontFamily = typeof data.fontFamily === 'string' ? data.fontFamily : 'Cinzel Decorative';
+        const fontWeight = typeof data.fontWeight === 'string' ? data.fontWeight : '700';
         const warp = data.warp as TextWarpConfig | undefined;
 
         if (
@@ -844,6 +914,7 @@ export class SkiaRenderer {
           typeof ck.MakeImageFromCanvasImageSource === 'function' &&
           typeof canvas.drawImage === 'function'
         ) {
+          this.ensureGoogleFontLoaded(fontFamily);
           const offscreen = document.createElement('canvas');
           const pad = Math.ceil(fontSize * 0.6);
           offscreen.width = Math.max(64, Math.ceil(boundsWidth + pad * 2));
@@ -852,7 +923,7 @@ export class SkiaRenderer {
           if (ctx2d) {
             ctx2d.clearRect(0, 0, offscreen.width, offscreen.height);
             ctx2d.fillStyle = resolveLayerFillHex(layer);
-            ctx2d.font = `${fontWeight} ${fontSize}px ${fontFamily}, sans-serif`;
+            ctx2d.font = `${fontWeight} ${fontSize}px "${fontFamily}", Georgia, serif`;
             ctx2d.textBaseline = 'alphabetic';
             const baseY = pad + fontSize;
             if (warp && warp.preset !== 'none') {
@@ -885,9 +956,38 @@ export class SkiaRenderer {
         const height = typeof data.height === 'number' ? data.height : 256;
         if (data.skImage && typeof canvas.drawImage === 'function') {
           canvas.drawImage(data.skImage, 0, 0, paint);
-        } else {
-          canvas.drawRect?.(toRect(ck, 0, 0, width, height), paint);
+          break;
         }
+        const rasterImg = this.resolveRasterImageElement(data);
+        if (
+          rasterImg &&
+          typeof ck.MakeImageFromCanvasImageSource === 'function' &&
+          typeof canvas.drawImage === 'function'
+        ) {
+          const skImg = ck.MakeImageFromCanvasImageSource(rasterImg);
+          if (skImg) {
+            disposables.push(skImg);
+            if (typeof canvas.drawImageRect === 'function') {
+              const srcW = rasterImg.naturalWidth || width;
+              const srcH = rasterImg.naturalHeight || height;
+              canvas.drawImageRect(
+                skImg,
+                toRect(ck, 0, 0, srcW, srcH),
+                toRect(ck, 0, 0, width, height),
+                paint,
+              );
+            } else {
+              const sx = width / Math.max(1, rasterImg.naturalWidth || width);
+              const sy = height / Math.max(1, rasterImg.naturalHeight || height);
+              canvas.save?.();
+              canvas.scale?.(sx, sy);
+              canvas.drawImage(skImg, 0, 0, paint);
+              canvas.restore?.();
+            }
+            break;
+          }
+        }
+        canvas.drawRect?.(toRect(ck, 0, 0, width, height), paint);
         break;
       }
 
@@ -1043,12 +1143,24 @@ export class SkiaRenderer {
       const text = typeof data.text === 'string' ? data.text : layer.name;
       const fontSize = typeof data.fontSize === 'number' ? data.fontSize : 32;
       const boundsWidth = typeof data.boundsWidth === 'number' ? data.boundsWidth : 400;
+      const fontFamily = typeof data.fontFamily === 'string' ? data.fontFamily : 'Cinzel Decorative';
+      const fontWeight = typeof data.fontWeight === 'string' ? data.fontWeight : '700';
       const warp = data.warp as TextWarpConfig | undefined;
-      ctx.font = `${fontSize}px sans-serif`;
+      this.ensureGoogleFontLoaded(fontFamily);
+      ctx.font = `${fontWeight} ${fontSize}px "${fontFamily}", Georgia, serif`;
       if (warp && warp.preset !== 'none') {
         drawWarpedText(ctx, null, ctx.font, text, 0, 0, boundsWidth, fontSize, warp);
       } else {
         ctx.fillText(text, 0, 0);
+      }
+    } else if (layer.type === 'raster') {
+      const width = typeof data.width === 'number' ? data.width : 256;
+      const height = typeof data.height === 'number' ? data.height : 256;
+      const rasterImg = this.resolveRasterImageElement(data);
+      if (rasterImg) {
+        ctx.drawImage(rasterImg, 0, 0, width, height);
+      } else {
+        ctx.fillRect(0, 0, width, height);
       }
     } else {
       const bounds = estimateLayerBounds(layer);
