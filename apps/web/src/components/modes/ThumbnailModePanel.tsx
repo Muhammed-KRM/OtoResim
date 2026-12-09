@@ -8,14 +8,23 @@ import {
   Film,
   Layers,
   LayoutTemplate,
+  Loader2,
+  Sliders,
   Sparkles,
   Type,
+  UserCheck,
 } from 'lucide-react';
 import {
   DEFAULT_HEADLINE_SUGGESTIONS,
   THUMBNAIL_TEMPLATES,
   type ThumbnailTemplateId,
 } from '../../engine/templates/thumbnailTemplates.js';
+
+export interface BackgroundAtmospherePatch {
+  blurPx?: number;
+  darkenStrength?: number;
+  vignetteStrength?: number;
+}
 
 export interface ThumbnailModePanelProps {
   layers: readonly LayerNode[];
@@ -30,6 +39,9 @@ export interface ThumbnailModePanelProps {
   onExportYoutubeJpg?: () => void;
   onExportPsd?: () => void;
   onImportPsdFile?: (file: File) => void;
+  onUploadSpeakerPhoto?: (file: File) => void | Promise<void>;
+  isCuttingOutSpeaker?: boolean;
+  onUpdateBackgroundAtmosphere?: (patch: BackgroundAtmospherePatch) => void;
 }
 
 function readLayerText(layer: LayerNode): string {
@@ -82,8 +94,12 @@ export function ThumbnailModePanel({
   onExportYoutubeJpg,
   onExportPsd,
   onImportPsdFile,
+  onUploadSpeakerPhoto,
+  isCuttingOutSpeaker = false,
+  onUpdateBackgroundAtmosphere,
 }: ThumbnailModePanelProps) {
   const psdInputRef = useRef<HTMLInputElement | null>(null);
+  const speakerPhotoInputRef = useRef<HTMLInputElement | null>(null);
 
   const resolvedTemplateId = activeTemplateId ?? inferActiveTemplateId(layers);
   const suggestions =
@@ -92,10 +108,37 @@ export function ThumbnailModePanel({
       : DEFAULT_HEADLINE_SUGGESTIONS;
   const headlineTargetLayerId = resolveHeadlineTargetLayerId(layers, selectedLayerId);
 
+  const bgLayer = layers.find(
+    (layer) => layer.semanticRole === 'ai_background' || layer.id === 'ai_background',
+  );
+  const currentBlurPx =
+    typeof bgLayer?.styles?.blurPx === 'number' && Number.isFinite(bgLayer.styles.blurPx)
+      ? Math.max(0, Math.min(30, Math.round(bgLayer.styles.blurPx)))
+      : typeof bgLayer?.data?.blurPx === 'number' && Number.isFinite(bgLayer.data.blurPx)
+        ? Math.max(0, Math.min(30, Math.round(bgLayer.data.blurPx)))
+        : 8;
+  const currentDarkenPct =
+    typeof bgLayer?.data?.darkenStrength === 'number' && Number.isFinite(bgLayer.data.darkenStrength)
+      ? Math.max(0, Math.min(100, Math.round(bgLayer.data.darkenStrength * 100)))
+      : 38;
+  const currentVignettePct =
+    typeof bgLayer?.data?.vignetteStrength === 'number' &&
+    Number.isFinite(bgLayer.data.vignetteStrength)
+      ? Math.max(0, Math.min(100, Math.round(bgLayer.data.vignetteStrength * 100)))
+      : 45;
+
   const handlePsdFileChange = (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
     if (file && onImportPsdFile) {
       onImportPsdFile(file);
+    }
+    event.target.value = '';
+  };
+
+  const handleSpeakerPhotoChange = (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    if (file && onUploadSpeakerPhoto) {
+      void onUploadSpeakerPhoto(file);
     }
     event.target.value = '';
   };
@@ -227,6 +270,123 @@ export function ThumbnailModePanel({
               </button>
             );
           })}
+        </div>
+      </div>
+
+      {/* 1.5 Kişi Fotoğrafı Yükle & Kes + Arka Plan Atmosferi */}
+      <div
+        style={{
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 8,
+          padding: 10,
+          borderRadius: 'var(--studio-radius-md)',
+          background: 'var(--studio-bg-elevated)',
+          border: '1px solid var(--studio-border-subtle)',
+        }}
+      >
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            fontSize: 11,
+            fontWeight: 600,
+            color: 'var(--studio-text-secondary)',
+          }}
+        >
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+            <UserCheck size={12} style={{ color: 'var(--studio-accent-blue)' }} />
+            <span>Konuşmacı Dekupe &amp; Arka Plan</span>
+          </span>
+          <Sliders size={11} />
+        </div>
+
+        <input
+          ref={speakerPhotoInputRef}
+          type="file"
+          accept="image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp"
+          aria-label="Kişi fotoğrafı seç"
+          style={{ display: 'none' }}
+          onChange={handleSpeakerPhotoChange}
+        />
+
+        <button
+          type="button"
+          className="studio-btn studio-btn-primary"
+          disabled={isCuttingOutSpeaker}
+          style={{ width: '100%', height: 32 }}
+          onClick={() => speakerPhotoInputRef.current?.click()}
+        >
+          {isCuttingOutSpeaker ? <Loader2 size={13} /> : <UserCheck size={13} />}
+          <span>
+            {isCuttingOutSpeaker ? 'Kesiliyor & Işıklandırılıyor...' : 'Kişi Fotoğrafı Yükle & Kes'}
+          </span>
+        </button>
+
+        <label className="prop-field">
+          <span className="prop-label">
+            <span>Arka Plan Bulanıklığı (Blur)</span>
+            <span>{currentBlurPx}px</span>
+          </span>
+          <input
+            type="range"
+            className="prop-range"
+            aria-label="Arka Plan Bulanıklığı"
+            min={0}
+            max={30}
+            step={1}
+            value={currentBlurPx}
+            onChange={(e) =>
+              onUpdateBackgroundAtmosphere?.({
+                blurPx: Math.max(0, Math.min(30, Number(e.target.value))),
+              })
+            }
+          />
+        </label>
+
+        <div className="prop-grid-2">
+          <label className="prop-field">
+            <span className="prop-label">
+              <span>Karartma</span>
+              <span>%{currentDarkenPct}</span>
+            </span>
+            <input
+              type="range"
+              className="prop-range"
+              aria-label="Arka Plan Karartma"
+              min={0}
+              max={100}
+              step={1}
+              value={currentDarkenPct}
+              onChange={(e) =>
+                onUpdateBackgroundAtmosphere?.({
+                  darkenStrength: Math.max(0, Math.min(1, Number(e.target.value) / 100)),
+                })
+              }
+            />
+          </label>
+
+          <label className="prop-field">
+            <span className="prop-label">
+              <span>Vinyet</span>
+              <span>%{currentVignettePct}</span>
+            </span>
+            <input
+              type="range"
+              className="prop-range"
+              aria-label="Arka Plan Vinyet"
+              min={0}
+              max={100}
+              step={1}
+              value={currentVignettePct}
+              onChange={(e) =>
+                onUpdateBackgroundAtmosphere?.({
+                  vignetteStrength: Math.max(0, Math.min(1, Number(e.target.value) / 100)),
+                })
+              }
+            />
+          </label>
         </div>
       </div>
 

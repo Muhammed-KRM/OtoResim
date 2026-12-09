@@ -6,6 +6,7 @@ import {
   EyeOff,
   Hand,
   Layers,
+  Loader2,
   Plus,
   Sparkles,
   Sword,
@@ -392,6 +393,12 @@ export interface HandGripStitchRequest {
   prompt: string;
 }
 
+export interface GenerateCharacterFromPoseRequest {
+  presetId: PosePresetId;
+  characterPrompt: string;
+  propPrompt?: string;
+}
+
 export interface CharacterModePanelProps {
   layers: readonly LayerNode[];
   selectedLayerId: string | null;
@@ -399,7 +406,9 @@ export interface CharacterModePanelProps {
   canvasWidth?: number;
   canvasHeight?: number;
   isStitching?: boolean;
+  isGeneratingFromPose?: boolean;
   onApplyPosePreset: (presetId: PosePresetId) => void;
+  onGenerateCharacterFromPose?: (request: GenerateCharacterFromPoseRequest) => void | Promise<void>;
   onSelectLayer?: (layerId: string) => void;
   onToggleLayerVisible?: (layerId: string) => void;
   onUpdatePropTransform?: (layerId: string, patch: PropLayerTransformPatch) => void;
@@ -454,7 +463,9 @@ export function CharacterModePanel({
   canvasWidth = CHARACTER_CANVAS_WIDTH,
   canvasHeight = CHARACTER_CANVAS_HEIGHT,
   isStitching = false,
+  isGeneratingFromPose = false,
   onApplyPosePreset,
+  onGenerateCharacterFromPose,
   onSelectLayer,
   onToggleLayerVisible,
   onUpdatePropTransform,
@@ -480,6 +491,10 @@ export function CharacterModePanel({
   const [handW, setHandW] = useState<number>(activePreset.defaultHandBbox[2]);
   const [handH, setHandH] = useState<number>(activePreset.defaultHandBbox[3]);
   const [gripPrompt, setGripPrompt] = useState<string>(activePreset.defaultGripPrompt);
+  const [characterPrompt, setCharacterPrompt] = useState<string>(
+    'Zırhlı fantastik savaşçı karakter, tam boy, yüksek detay',
+  );
+  const [propPrompt, setPropPrompt] = useState<string>('Parlayan rünlü çelik kılıç');
 
   const propLayers = useMemo(() => layers.filter(isPropLayer), [layers]);
   const targetCharacterLayerId = useMemo(
@@ -527,6 +542,23 @@ export function CharacterModePanel({
     setHandW(preset.defaultHandBbox[2]);
     setHandH(preset.defaultHandBbox[3]);
     setGripPrompt(preset.defaultGripPrompt);
+    if (preset.id === 'archer_aim') {
+      setPropPrompt('Ahşap uzun yay ve ok');
+    } else if (preset.id === 'mage_staff') {
+      setPropPrompt('Kristal uçlu büyü asası');
+    } else {
+      setPropPrompt('Parlayan rünlü çelik kılıç');
+    }
+  };
+
+  const handleGenerateFromPoseClick = () => {
+    if (isGeneratingFromPose) return;
+    onGenerateCharacterFromPose?.({
+      presetId: activePreset.id,
+      characterPrompt:
+        characterPrompt.trim() || 'Zırhlı fantastik savaşçı karakter, tam boy, yüksek detay',
+      propPrompt: propPrompt.trim() || undefined,
+    });
   };
 
   const handleAddPropClick = () => {
@@ -736,6 +768,74 @@ export function CharacterModePanel({
         >
           <Wand2 size={13} />
           <span>Poz Eskizi Oluştur</span>
+        </button>
+      </div>
+
+      {/* 1.5 Pozdan AI Karakter & Eşya Üret */}
+      <div
+        style={{
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 8,
+          padding: 10,
+          borderRadius: 'var(--studio-radius-md)',
+          background: 'var(--studio-bg-elevated)',
+          border: '1px solid var(--studio-border-subtle)',
+        }}
+      >
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            fontSize: 11,
+            fontWeight: 600,
+            color: 'var(--studio-text-primary)',
+          }}
+        >
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+            <Sparkles size={12} style={{ color: 'var(--studio-accent-indigo)' }} />
+            <span>Pozdan AI Karakter &amp; Eşya Üret</span>
+          </span>
+        </div>
+
+        <label className="prop-field">
+          <span className="prop-label">Karakter Açıklaması</span>
+          <input
+            type="text"
+            className="prop-input"
+            aria-label="Karakter Açıklaması"
+            value={characterPrompt}
+            onChange={(e) => setCharacterPrompt(e.target.value)}
+            placeholder="Örn. Zırhlı savaşçı, sinematik ışık"
+          />
+        </label>
+
+        <label className="prop-field">
+          <span className="prop-label">Aksesuar / Silah Açıklaması (Ayrı Katman)</span>
+          <input
+            type="text"
+            className="prop-input"
+            aria-label="Aksesuar / Silah Açıklaması"
+            value={propPrompt}
+            onChange={(e) => setPropPrompt(e.target.value)}
+            placeholder="Örn. Parlayan rünlü kılıç (boş bırakılabilir)"
+          />
+        </label>
+
+        <button
+          type="button"
+          className="studio-btn studio-btn-primary"
+          style={{ width: '100%', height: 32 }}
+          disabled={isGeneratingFromPose}
+          onClick={handleGenerateFromPoseClick}
+        >
+          {isGeneratingFromPose ? <Loader2 size={13} /> : <Sparkles size={13} />}
+          <span>
+            {isGeneratingFromPose
+              ? 'AI Karakter & Eşya Üretiliyor...'
+              : 'Pozdan AI Karakter & Eşya Üret'}
+          </span>
         </button>
       </div>
 

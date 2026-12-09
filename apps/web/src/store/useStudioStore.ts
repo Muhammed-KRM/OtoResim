@@ -17,6 +17,7 @@ import type {
 } from '../engine/commands/handlers/layerCommands.js';
 import { ToolManager, type ToolId, type ToolOptions } from '../engine/tools/ToolManager.js';
 import type { ViewportState } from '../engine/tools/PointerController.js';
+import { apiClient } from '../services/apiClient.js';
 
 export interface StudioState {
   projectId: string;
@@ -136,6 +137,25 @@ function createInitialDocument(): SceneDocument {
   );
 }
 
+function sanitizeAuditParams(params: Record<string, unknown>): Record<string, unknown> {
+  const safe: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(params)) {
+    if (typeof value === 'string' && value.length > 2048) {
+      safe[key] = `[truncated:${value.length} chars]`;
+    } else if (value && typeof value === 'object' && !Array.isArray(value)) {
+      const nested: Record<string, unknown> = {};
+      for (const [nk, nv] of Object.entries(value as Record<string, unknown>)) {
+        nested[nk] =
+          typeof nv === 'string' && nv.length > 2048 ? `[truncated:${nv.length} chars]` : nv;
+      }
+      safe[key] = nested;
+    } else {
+      safe[key] = value;
+    }
+  }
+  return safe;
+}
+
 function resolveNextSelectedLayerId(
   currentSelectedId: string | null,
   nextDoc: SceneDocument,
@@ -248,6 +268,25 @@ export const useStudioStore = create<StudioState>()((set, get) => {
         canRedo: state.commandBus.canRedo(),
         historyCount: state.commandBus.getHistoryLength(),
       });
+
+      if (state.projectId && state.projectId !== DEFAULT_PROJECT_ID) {
+        void apiClient
+          .recordCommandAudit(
+            state.projectId,
+            {
+              actor: payload.actor,
+              command_id: payload.commandId,
+              params: sanitizeAuditParams((payload.params ?? {}) as Record<string, unknown>),
+              scene_hash_before: outcome.sceneHashBefore,
+              scene_hash_after: outcome.sceneHashAfter,
+              duration_ms: outcome.result.durationMs,
+            },
+            payload.correlationId,
+          )
+          .catch(() => {
+            // Canlı denetim kaydı yerel düzenlemeyi engellememelidir
+          });
+      }
 
       return {
         result: outcome.result,

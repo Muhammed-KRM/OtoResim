@@ -5,6 +5,7 @@ import {
   RelightControlsSection,
   type RelightControlState,
 } from './RelightControlsSection.js';
+import { RARE_DISPLAY_FONTS, loadGoogleFont } from '../../engine/fonts/fontCatalog.js';
 
 export const TEXT_WARP_PRESETS = [
   'none',
@@ -66,6 +67,17 @@ export function RightPropertiesPanel({
   const isVectorOrShape = selectedLayer.type === 'shape' || selectedLayer.type === 'vector';
 
   const textValue = readStringData(data, 'text', '');
+  const fontFamily = readStringData(data, 'fontFamily', 'Inter');
+  const fontSize = readNumericData(data, 'fontSize', 48);
+  const textColor = readStringData(
+    data,
+    'color',
+    readStringData(data, 'colorHex', readStringData(data, 'fillHex', '#FFFFFF')),
+  );
+  const normalizedTextColorPicker = /^#[0-9a-fA-F]{6}$/.test(textColor) ? textColor : '#FFFFFF';
+  const hasFontInCatalog = RARE_DISPLAY_FONTS.some(
+    (entry) => entry.family.toLowerCase() === fontFamily.toLowerCase(),
+  );
   const warpRaw =
     data.warp && typeof data.warp === 'object' ? (data.warp as Record<string, unknown>) : null;
   const warpPreset = (
@@ -209,6 +221,76 @@ export function RightPropertiesPanel({
                 onChange={(e) => updateData({ text: sanitizeLayerText(e.target.value) })}
               />
             </label>
+
+            <label className="prop-field">
+              <span className="prop-label">Yazı Tipi (Nadir Font)</span>
+              <select
+                className="prop-select"
+                aria-label="Yazı Tipi"
+                value={fontFamily}
+                onChange={(e) => {
+                  const nextFont = e.target.value;
+                  void loadGoogleFont(nextFont);
+                  updateData({ fontFamily: nextFont });
+                }}
+              >
+                {!hasFontInCatalog && (
+                  <option value={fontFamily}>{fontFamily}</option>
+                )}
+                {RARE_DISPLAY_FONTS.map((entry) => (
+                  <option key={entry.family} value={entry.family}>
+                    {entry.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <div className="prop-grid-2">
+              <label className="prop-field">
+                <span className="prop-label">Boyut (px)</span>
+                <input
+                  type="number"
+                  className="prop-input"
+                  aria-label="Yazı Boyutu"
+                  min={8}
+                  max={400}
+                  value={Math.round(fontSize)}
+                  onChange={(e) => {
+                    const parsed = Number(e.target.value);
+                    const nextSize = Number.isFinite(parsed)
+                      ? Math.max(8, Math.min(400, Math.round(parsed)))
+                      : 48;
+                    updateData({ fontSize: nextSize });
+                  }}
+                />
+              </label>
+
+              <label className="prop-field">
+                <span className="prop-label">Metin Rengi</span>
+                <div className="prop-color-row">
+                  <input
+                    type="color"
+                    className="prop-color-picker"
+                    aria-label="Metin rengi seçici"
+                    value={normalizedTextColorPicker}
+                    onChange={(e) => {
+                      const nextHex = e.target.value.toUpperCase();
+                      updateData({ color: nextHex, colorHex: nextHex, fillHex: nextHex });
+                    }}
+                  />
+                  <input
+                    type="text"
+                    className="prop-input"
+                    aria-label="Metin Rengi"
+                    value={textColor}
+                    onChange={(e) => {
+                      const clean = sanitizeLayerText(e.target.value);
+                      updateData({ color: clean, colorHex: clean, fillHex: clean });
+                    }}
+                  />
+                </div>
+              </label>
+            </div>
 
             <label className="prop-field">
               <span className="prop-label">TextWarp Ön Ayarı</span>

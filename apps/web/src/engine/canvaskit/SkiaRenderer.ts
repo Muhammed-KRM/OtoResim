@@ -12,6 +12,18 @@ import {
   sampleBezierPath,
 } from './VectorPathEngine.js';
 import { drawWarpedText, type TextWarpConfig } from './TextWarpEngine.js';
+import {
+  applyCanvas2dRelightTint,
+  compileLiveRelightShader,
+  createLiveRelightSkiaShader,
+  normalizeRelightConfig,
+  type NormalizedRelightConfig,
+} from './LiveRelightShader.js';
+import {
+  getLayerLocalBounds,
+  getTransformHandlePositions,
+} from '../tools/HitTestEngine.js';
+import type { StrokeSample, TransientOverlay } from '../tools/PointerController.js';
 
 export type RenderBackend = 'canvaskit_webgl' | 'canvaskit_cpu' | 'fallback_2d';
 
@@ -30,6 +42,12 @@ export interface ViewportState {
 export interface SkiaRendererOptions {
   wasmUrl?: string;
   canvasKitInstance?: any;
+}
+
+export interface RenderSceneOptions {
+  selectedLayerId?: string | null;
+  activeTool?: string | null;
+  transientOverlay?: TransientOverlay | null;
 }
 
 const BLEND_MODE_CK_KEYS: Record<BlendMode, string> = {
@@ -316,35 +334,61 @@ function createSkiaStrokePaint(
 }
 
 function estimateLayerBounds(layer: LayerNode): { x: number; y: number; width: number; height: number } {
-  const data = layer.data ?? {};
-  const bezierPoints = Array.isArray(data.bezierPoints) ? (data.bezierPoints as BezierPoint[]) : null;
-  if (bezierPoints && bezierPoints.length > 0) {
-    const sampled = sampleBezierPath(bezierPoints, Boolean(data.closed ?? true), 8);
-    const bounds = computePolygonBounds(sampled);
-    return {
-      x: bounds.minX,
-      y: bounds.minY,
-      width: Math.max(1, bounds.width),
-      height: Math.max(1, bounds.height),
-    };
+  return getLayerLocalBounds(layer);
+}
+
+function buildStrokeSkiaPath(
+  ck: any,
+  strokes: readonly StrokeSample[],
+  disposables: Array<{ delete?: () => void }>,
+): any | null {
+  if (!ck?.PathBuilder || strokes.length === 0) return null;
+  const builder = new ck.PathBuilder();
+  builder.moveTo(strokes[0].x, strokes[0].y);
+  for (let i = 1; i < strokes.length; i += 1) {
+    builder.lineTo(strokes[i].x, strokes[i].y);
+  }
+  const path = builder.detachAndDelete?.() ?? builder.detach?.();
+  if (path) {
+    disposables.push(path);
+  }
+  return path ?? null;
+}
+
+function drawCanvas2DStrokePolyline(
+  ctx: CanvasRenderingContext2D,
+  strokes: readonly StrokeSample[],
+  color: string,
+  size: number,
+): void {
+  if (strokes.length === 0) return;
+  ctx.save();
+  ctx.strokeStyle = color;
+  ctx.fillStyle = color;
+  ctx.lineWidth = Math.max(1, size);
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+
+  if (strokes.length === 1) {
+    const r = Math.max(1, size / 2);
+    if (typeof ctx.arc === 'function') {
+      ctx.beginPath();
+      ctx.arc(strokes[0].x, strokes[0].y, r, 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      ctx.fillRect(strokes[0].x - r, strokes[0].y - r, r * 2, r * 2);
+    }
+    ctx.restore();
+    return;
   }
 
-  const radius = typeof data.radius === 'number' ? data.radius : 0;
-  if (radius > 0) {
-    return { x: -radius, y: -radius, width: radius * 2, height: radius * 2 };
+  ctx.beginPath();
+  ctx.moveTo(strokes[0].x, strokes[0].y);
+  for (let i = 1; i < strokes.length; i += 1) {
+    ctx.lineTo(strokes[i].x, strokes[i].y);
   }
-
-  const fontSize = typeof data.fontSize === 'number' ? data.fontSize : 32;
-  const text = typeof data.text === 'string' ? data.text : '';
-  const defaultWidth = text ? Math.max(40, text.length * fontSize * 0.62) : 160;
-  const width = typeof data.width === 'number' ? data.width : typeof data.boundsWidth === 'number' ? data.boundsWidth : defaultWidth;
-  const height = typeof data.height === 'number' ? data.height : text ? fontSize * 1.25 : 100;
-  return {
-    x: 0,
-    y: text ? -fontSize : 0,
-    width: Math.max(1, width),
-    height: Math.max(1, height),
-  };
+  ctx.stroke();
+  ctx.restore();
 }
 
 function createBenchmarkMockCanvasKit(): any {
@@ -432,9 +476,13 @@ export class SkiaRenderer {
   private onContextLostHandler: ((e: Event) => void) | null = null;
   private onContextRestoredHandler: (() => void) | null = null;
   private readonly decodedImageCache = new Map<string, HTMLImageElement>();
+  private readonly relightedCanvasCache = new Map<string, HTMLCanvasElement>();
   private readonly requestedFontFamilies = new Set<string>();
+  private relightEffect: any = null;
+  private relightEffectCompiled = false;
   private lastSceneRef: SceneDocument | null = null;
   private lastSelectedId: string | null | undefined = null;
+  private lastRenderOptions: RenderSceneOptions | undefined = undefined;
 
   constructor(canvas?: HTMLCanvasElement | null, options?: SkiaRendererOptions) {
     this.canvasEl = canvas ?? null;
@@ -480,8 +528,88 @@ export class SkiaRenderer {
     if (this.disposed) return;
     const doc = this.renderLoopGetter?.() ?? this.lastSceneRef;
     if (doc) {
-      this.renderScene(doc, { selectedLayerId: this.lastSelectedId });
+      this.renderScene(doc, {
+        ...this.lastRenderOptions,
+        selectedLayerId: this.lastSelectedId,
+      });
     }
+  }
+
+  private getRelightEffect(): any | null {
+    if (this.relightEffectCompiled) {
+      return this.relightEffect;
+    }
+    this.relightEffectCompiled = true;
+    this.relightEffect = compileLiveRelightShader(this.ck);
+    return this.relightEffect;
+  }
+
+  private getRelightedRasterCanvas(
+    img: HTMLImageElement,
+    config: NormalizedRelightConfig,
+  ): HTMLCanvasElement | null {
+    if (typeof document === 'undefined') return null;
+    const srcW = img.naturalWidth || img.width || 0;
+    const srcH = img.naturalHeight || img.height || 0;
+    if (srcW <= 0 || srcH <= 0) return null;
+
+    const cacheKey = `${img.src}|${config.strength.toFixed(2)}|${config.warmShift.toFixed(2)}|${Math.round(config.lightAngleDeg)}|${config.rimColorHex}`;
+    const cached = this.relightedCanvasCache.get(cacheKey);
+    if (cached) return cached;
+
+    const offscreen = document.createElement('canvas');
+    offscreen.width = srcW;
+    offscreen.height = srcH;
+    const ctx = offscreen.getContext('2d');
+    if (!ctx) return null;
+
+    ctx.clearRect(0, 0, srcW, srcH);
+    ctx.drawImage(img, 0, 0, srcW, srcH);
+    try {
+      const imgData = ctx.getImageData(0, 0, srcW, srcH);
+      const tinted = applyCanvas2dRelightTint(imgData.data, srcW, srcH, config);
+      imgData.data.set(tinted);
+      ctx.putImageData(imgData, 0, 0);
+    } catch {
+      return null;
+    }
+
+    if (this.relightedCanvasCache.size >= 16) {
+      const firstKey = this.relightedCanvasCache.keys().next().value;
+      if (firstKey !== undefined) {
+        this.relightedCanvasCache.delete(firstKey);
+      }
+    }
+    this.relightedCanvasCache.set(cacheKey, offscreen);
+    return offscreen;
+  }
+
+  private applyTransientToLayer(
+    layer: LayerNode,
+    transientOverlay: TransientOverlay | null | undefined,
+  ): LayerNode {
+    if (!transientOverlay) return layer;
+    if (transientOverlay.kind === 'layer_transform' && transientOverlay.layerId === layer.id) {
+      return {
+        ...layer,
+        transform: {
+          ...layer.transform,
+          ...transientOverlay.transform,
+        },
+      };
+    }
+    if (transientOverlay.kind === 'bezier_bend' && transientOverlay.layerId === layer.id) {
+      return {
+        ...layer,
+        data: {
+          ...(layer.data ?? {}),
+          bezierPoints: transientOverlay.bezierPoints,
+          vectorPath: transientOverlay.bezierPoints,
+          points: transientOverlay.bezierPoints,
+        },
+      };
+    }
+    return layer;
   }
 
   private ensureGoogleFontLoaded(fontFamily: string): void {
@@ -646,17 +774,18 @@ export class SkiaRenderer {
 
   renderScene(
     doc: SceneDocument,
-    options?: { selectedLayerId?: string | null },
+    options?: RenderSceneOptions,
   ): RenderStats {
     this.lastSceneRef = doc;
     this.lastSelectedId = options?.selectedLayerId ?? null;
+    this.lastRenderOptions = options;
     const t0 = nowMs();
     let layerCount = 0;
 
     if (this.ck && this.surface) {
-      layerCount = this.renderWithCanvasKit(doc, options?.selectedLayerId ?? null);
+      layerCount = this.renderWithCanvasKit(doc, options);
     } else if (this.ctx2d) {
-      layerCount = this.renderWithCanvas2D(doc, options?.selectedLayerId ?? null);
+      layerCount = this.renderWithCanvas2D(doc, options);
     } else {
       for (const layer of doc.layers) {
         if (layer.visible && layer.opacity > 0) {
@@ -672,9 +801,12 @@ export class SkiaRenderer {
     };
   }
 
-  private renderWithCanvasKit(doc: SceneDocument, selectedLayerId: string | null): number {
+  private renderWithCanvasKit(doc: SceneDocument, options?: RenderSceneOptions): number {
     const ck = this.ck;
     const canvas = this.surface.getCanvas();
+    const selectedLayerId = options?.selectedLayerId ?? null;
+    const transientOverlay = options?.transientOverlay ?? null;
+    const activeTool = options?.activeTool ?? null;
     let layerCount = 0;
 
     if (typeof canvas.clear === 'function') {
@@ -697,10 +829,15 @@ export class SkiaRenderer {
       bgPaint.delete?.();
     }
 
-    for (const layer of doc.layers) {
-      if (!layer.visible || layer.opacity <= 0) continue;
+    for (const rawLayer of doc.layers) {
+      if (!rawLayer.visible || rawLayer.opacity <= 0) continue;
       layerCount++;
-      this.drawSkiaLayer(canvas, layer, selectedLayerId === layer.id);
+      const layer = this.applyTransientToLayer(rawLayer, transientOverlay);
+      this.drawSkiaLayer(canvas, layer, selectedLayerId === layer.id, activeTool);
+    }
+
+    if (transientOverlay && (transientOverlay.kind === 'stroke' || transientOverlay.kind === 'box')) {
+      this.drawSkiaTransientOverlay(canvas, transientOverlay);
     }
 
     canvas.restore();
@@ -708,7 +845,12 @@ export class SkiaRenderer {
     return layerCount;
   }
 
-  private drawSkiaLayer(canvas: any, layer: LayerNode, isSelected: boolean): void {
+  private drawSkiaLayer(
+    canvas: any,
+    layer: LayerNode,
+    isSelected: boolean,
+    activeTool: string | null = null,
+  ): void {
     const ck = this.ck;
     const opacity = Math.max(0, Math.min(1, layer.opacity));
     const fillHex = resolveLayerFillHex(layer);
@@ -769,7 +911,7 @@ export class SkiaRenderer {
       this.renderLayerGeometrySkia(canvas, layer, paint, opacity, disposables);
 
       if (isSelected) {
-        this.drawSkiaSelectionBox(canvas, layer, disposables);
+        this.drawSkiaSelectionBox(canvas, layer, disposables, activeTool);
       }
     } finally {
       if (blurFilter) paint.setMaskFilter?.(null);
@@ -954,17 +1096,76 @@ export class SkiaRenderer {
       case 'raster': {
         const width = typeof data.width === 'number' ? data.width : 256;
         const height = typeof data.height === 'number' ? data.height : 256;
+        const relightConfig = normalizeRelightConfig(data.relight);
+
         if (data.skImage && typeof canvas.drawImage === 'function') {
+          if (relightConfig) {
+            const effect = this.getRelightEffect();
+            const built = createLiveRelightSkiaShader(
+              ck,
+              effect,
+              data.skImage,
+              width,
+              height,
+              relightConfig,
+            );
+            if (built) {
+              disposables.push(built.imageShader, built.shader);
+              paint.setShader?.(built.shader);
+              canvas.drawRect?.(toRect(ck, 0, 0, width, height), paint);
+              paint.setShader?.(null);
+              break;
+            }
+          }
           canvas.drawImage(data.skImage, 0, 0, paint);
           break;
         }
+
         const rasterImg = this.resolveRasterImageElement(data);
         if (
           rasterImg &&
           typeof ck.MakeImageFromCanvasImageSource === 'function' &&
           typeof canvas.drawImage === 'function'
         ) {
-          const skImg = ck.MakeImageFromCanvasImageSource(rasterImg);
+          const effect = relightConfig ? this.getRelightEffect() : null;
+          let skImg = ck.MakeImageFromCanvasImageSource(rasterImg);
+          let appliedGpuShader = false;
+
+          if (skImg && relightConfig && effect) {
+            const srcW = rasterImg.naturalWidth || width;
+            const srcH = rasterImg.naturalHeight || height;
+            const built = createLiveRelightSkiaShader(
+              ck,
+              effect,
+              skImg,
+              srcW,
+              srcH,
+              relightConfig,
+            );
+            if (built) {
+              disposables.push(skImg, built.imageShader, built.shader);
+              paint.setShader?.(built.shader);
+              canvas.save?.();
+              canvas.scale?.(width / Math.max(1, srcW), height / Math.max(1, srcH));
+              canvas.drawRect?.(toRect(ck, 0, 0, srcW, srcH), paint);
+              canvas.restore?.();
+              paint.setShader?.(null);
+              appliedGpuShader = true;
+            }
+          }
+
+          if (appliedGpuShader) {
+            break;
+          }
+
+          if (relightConfig) {
+            const relightedCanvas = this.getRelightedRasterCanvas(rasterImg, relightConfig);
+            if (relightedCanvas) {
+              skImg?.delete?.();
+              skImg = ck.MakeImageFromCanvasImageSource(relightedCanvas);
+            }
+          }
+
           if (skImg) {
             disposables.push(skImg);
             if (typeof canvas.drawImageRect === 'function') {
@@ -987,17 +1188,56 @@ export class SkiaRenderer {
             break;
           }
         }
+
+        const strokes = Array.isArray(data.strokes) ? (data.strokes as StrokeSample[]) : null;
+        if (strokes && strokes.length > 0) {
+          const strokeColor =
+            typeof data.strokeColor === 'string' ? data.strokeColor : resolveLayerFillHex(layer);
+          const strokeSize = typeof data.strokeSize === 'number' ? data.strokeSize : 8;
+          const strokePaint = createSkiaStrokePaint(ck, strokeColor, strokeSize, opacity, disposables);
+          if (ck.StrokeCap?.Round !== undefined) strokePaint.setStrokeCap?.(ck.StrokeCap.Round);
+          if (ck.StrokeJoin?.Round !== undefined) strokePaint.setStrokeJoin?.(ck.StrokeJoin.Round);
+          if (strokes.length === 1 && typeof canvas.drawCircle === 'function') {
+            paint.setColor?.(toSkiaColor(ck, strokeColor, opacity));
+            canvas.drawCircle(strokes[0].x, strokes[0].y, Math.max(1, strokeSize / 2), paint);
+          } else {
+            const skPath = buildStrokeSkiaPath(ck, strokes, disposables);
+            if (skPath) {
+              canvas.drawPath?.(skPath, strokePaint);
+            }
+          }
+          break;
+        }
+
         canvas.drawRect?.(toRect(ck, 0, 0, width, height), paint);
         break;
       }
 
       case 'sketch_guide': {
+        const strokes = Array.isArray(data.strokes) ? (data.strokes as StrokeSample[]) : null;
         const points = Array.isArray(data.bezierPoints) ? (data.bezierPoints as BezierPoint[]) : [];
+        const sketchColor =
+          typeof data.sketchSemanticColor === 'string'
+            ? data.sketchSemanticColor
+            : resolveLayerFillHex(layer);
+        const strokeSize = typeof data.strokeSize === 'number' ? data.strokeSize : 4;
+
+        paint.setColor?.(toSkiaColor(ck, sketchColor, opacity));
         if (ck.PaintStyle?.Stroke !== undefined) {
           paint.setStyle?.(ck.PaintStyle.Stroke);
         }
-        paint.setStrokeWidth?.(2);
-        if (points.length > 0) {
+        paint.setStrokeWidth?.(strokeSize);
+
+        if (strokes && strokes.length > 0) {
+          if (strokes.length === 1 && typeof canvas.drawCircle === 'function') {
+            canvas.drawCircle(strokes[0].x, strokes[0].y, Math.max(2, strokeSize / 2), paint);
+          } else {
+            const skPath = buildStrokeSkiaPath(ck, strokes, disposables);
+            if (skPath) {
+              canvas.drawPath?.(skPath, paint);
+            }
+          }
+        } else if (points.length > 0) {
           const skPath = buildSkiaPath(ck, points, Boolean(data.closed ?? false));
           if (skPath) {
             disposables.push(skPath);
@@ -1028,13 +1268,15 @@ export class SkiaRenderer {
     canvas: any,
     layer: LayerNode,
     disposables: Array<{ delete?: () => void }>,
+    _activeTool: string | null = null,
   ): void {
     const ck = this.ck;
     const bounds = estimateLayerBounds(layer);
+    const invZoom = 1 / Math.max(0.1, this.viewport.zoom);
     const selPaint = createSkiaStrokePaint(
       ck,
       '#2563EB',
-      Math.max(1, 2 / this.viewport.zoom),
+      Math.max(1, 2 * invZoom),
       1,
       disposables,
     );
@@ -1042,12 +1284,149 @@ export class SkiaRenderer {
       toRect(ck, bounds.x, bounds.y, bounds.x + bounds.width, bounds.y + bounds.height),
       selPaint,
     );
+
+    const handleFill = new ck.Paint();
+    disposables.push(handleFill);
+    handleFill.setAntiAlias?.(true);
+    if (ck.PaintStyle?.Fill !== undefined) {
+      handleFill.setStyle?.(ck.PaintStyle.Fill);
+    }
+    handleFill.setColor?.(toSkiaColor(ck, '#FFFFFF', 1));
+
+    const sx = Math.max(0.1, Math.abs(layer.transform.scaleX));
+    const sy = Math.max(0.1, Math.abs(layer.transform.scaleY));
+    const hw = (4 * invZoom) / sx;
+    const hh = (4 * invZoom) / sy;
+
+    const handles = getTransformHandlePositions(layer, this.viewport.zoom);
+    const topMid = handles.find((h) => h.id === 'n');
+    const rotHandle = handles.find((h) => h.id === 'rotate');
+
+    if (topMid && rotHandle) {
+      const stemHalfW = (0.75 * invZoom) / sx;
+      canvas.drawRect?.(
+        toRect(ck, topMid.localX - stemHalfW, rotHandle.localY, topMid.localX + stemHalfW, topMid.localY),
+        selPaint,
+      );
+      if (typeof canvas.drawCircle === 'function') {
+        canvas.drawCircle(rotHandle.localX, rotHandle.localY, hw * 1.15, handleFill);
+        canvas.drawCircle(rotHandle.localX, rotHandle.localY, hw * 1.15, selPaint);
+      } else {
+        canvas.drawRect?.(
+          toRect(ck, rotHandle.localX - hw, rotHandle.localY - hh, rotHandle.localX + hw, rotHandle.localY + hh),
+          handleFill,
+        );
+      }
+    }
+
+    for (const h of handles) {
+      if (h.id === 'rotate') continue;
+      const rect = toRect(ck, h.localX - hw, h.localY - hh, h.localX + hw, h.localY + hh);
+      canvas.drawRect?.(rect, handleFill);
+      canvas.drawRect?.(rect, selPaint);
+    }
+
+    if (layer.type === 'vector') {
+      const rawPoints = layer.data?.bezierPoints ?? layer.data?.vectorPath ?? layer.data?.points;
+      if (Array.isArray(rawPoints) && rawPoints.length > 0) {
+        const bezierPaint = createSkiaStrokePaint(
+          ck,
+          '#38BDF8',
+          Math.max(1, 1.5 * invZoom),
+          1,
+          disposables,
+        );
+        for (const pt of rawPoints as BezierPoint[]) {
+          if (Math.hypot(pt.inX - pt.x, pt.inY - pt.y) > 0.5) {
+            const linePath = buildStrokeSkiaPath(
+              ck,
+              [
+                { x: pt.x, y: pt.y, pressure: 1 },
+                { x: pt.inX, y: pt.inY, pressure: 1 },
+              ],
+              disposables,
+            );
+            if (linePath) canvas.drawPath?.(linePath, bezierPaint);
+            canvas.drawCircle?.(pt.inX, pt.inY, hw * 0.9, handleFill);
+            canvas.drawCircle?.(pt.inX, pt.inY, hw * 0.9, bezierPaint);
+          }
+          if (Math.hypot(pt.outX - pt.x, pt.outY - pt.y) > 0.5) {
+            const linePath = buildStrokeSkiaPath(
+              ck,
+              [
+                { x: pt.x, y: pt.y, pressure: 1 },
+                { x: pt.outX, y: pt.outY, pressure: 1 },
+              ],
+              disposables,
+            );
+            if (linePath) canvas.drawPath?.(linePath, bezierPaint);
+            canvas.drawCircle?.(pt.outX, pt.outY, hw * 0.9, handleFill);
+            canvas.drawCircle?.(pt.outX, pt.outY, hw * 0.9, bezierPaint);
+          }
+          const anchorRect = toRect(ck, pt.x - hw, pt.y - hh, pt.x + hw, pt.y + hh);
+          canvas.drawRect?.(anchorRect, handleFill);
+          canvas.drawRect?.(anchorRect, bezierPaint);
+        }
+      }
+    }
   }
 
-  private renderWithCanvas2D(doc: SceneDocument, selectedLayerId: string | null): number {
+  private drawSkiaTransientOverlay(canvas: any, overlay: TransientOverlay): void {
+    const ck = this.ck;
+    const disposables: Array<{ delete?: () => void }> = [];
+    try {
+      if (overlay.kind === 'stroke' && overlay.points.length > 0) {
+        const strokePaint = createSkiaStrokePaint(
+          ck,
+          overlay.color,
+          overlay.size,
+          overlay.tool === 'eraser' ? 0.65 : 0.9,
+          disposables,
+        );
+        if (ck.StrokeCap?.Round !== undefined) strokePaint.setStrokeCap?.(ck.StrokeCap.Round);
+        if (ck.StrokeJoin?.Round !== undefined) strokePaint.setStrokeJoin?.(ck.StrokeJoin.Round);
+        const path = buildStrokeSkiaPath(ck, overlay.points, disposables);
+        if (path) {
+          canvas.drawPath?.(path, strokePaint);
+        }
+      } else if (overlay.kind === 'box') {
+        const { x, y, width, height } = overlay.box;
+        if (overlay.tool === 'shape' && overlay.fillHex) {
+          const fillPaint = new ck.Paint();
+          disposables.push(fillPaint);
+          fillPaint.setAntiAlias?.(true);
+          fillPaint.setColor?.(toSkiaColor(ck, overlay.fillHex, 0.55));
+          if (ck.PaintStyle?.Fill !== undefined) fillPaint.setStyle?.(ck.PaintStyle.Fill);
+          canvas.drawRect?.(toRect(ck, x, y, x + width, y + height), fillPaint);
+        }
+        const borderHex =
+          overlay.tool === 'crop'
+            ? '#F59E0B'
+            : overlay.tool === 'region_ask'
+              ? '#818CF8'
+              : '#38BDF8';
+        const borderPaint = createSkiaStrokePaint(
+          ck,
+          borderHex,
+          Math.max(1, 2 / this.viewport.zoom),
+          0.95,
+          disposables,
+        );
+        canvas.drawRect?.(toRect(ck, x, y, x + width, y + height), borderPaint);
+      }
+    } finally {
+      for (let i = disposables.length - 1; i >= 0; i -= 1) {
+        disposables[i]?.delete?.();
+      }
+    }
+  }
+
+  private renderWithCanvas2D(doc: SceneDocument, options?: RenderSceneOptions): number {
     const ctx = this.ctx2d;
     if (!ctx) return 0;
 
+    const selectedLayerId = options?.selectedLayerId ?? null;
+    const transientOverlay = options?.transientOverlay ?? null;
     let layerCount = 0;
     const canvasWidth = this.canvasEl?.width ?? doc.width;
     const canvasHeight = this.canvasEl?.height ?? doc.height;
@@ -1063,10 +1442,15 @@ export class SkiaRenderer {
     ctx.fillStyle = doc.backgroundHex || '#111318';
     ctx.fillRect(0, 0, doc.width, doc.height);
 
-    for (const layer of doc.layers) {
-      if (!layer.visible || layer.opacity <= 0) continue;
+    for (const rawLayer of doc.layers) {
+      if (!rawLayer.visible || rawLayer.opacity <= 0) continue;
       layerCount++;
+      const layer = this.applyTransientToLayer(rawLayer, transientOverlay);
       this.drawCanvas2DLayer(ctx, layer, selectedLayerId === layer.id);
+    }
+
+    if (transientOverlay && (transientOverlay.kind === 'stroke' || transientOverlay.kind === 'box')) {
+      this.drawCanvas2DTransientOverlay(ctx, transientOverlay);
     }
 
     ctx.restore();
@@ -1156,29 +1540,162 @@ export class SkiaRenderer {
     } else if (layer.type === 'raster') {
       const width = typeof data.width === 'number' ? data.width : 256;
       const height = typeof data.height === 'number' ? data.height : 256;
+      const relightConfig = normalizeRelightConfig(data.relight);
       const rasterImg = this.resolveRasterImageElement(data);
+      const strokes = Array.isArray(data.strokes) ? (data.strokes as StrokeSample[]) : null;
+
       if (rasterImg) {
-        ctx.drawImage(rasterImg, 0, 0, width, height);
+        const relightedCanvas = relightConfig
+          ? this.getRelightedRasterCanvas(rasterImg, relightConfig)
+          : null;
+        ctx.drawImage(relightedCanvas ?? rasterImg, 0, 0, width, height);
+      } else if (strokes && strokes.length > 0) {
+        const strokeColor =
+          typeof data.strokeColor === 'string' ? data.strokeColor : fillHex;
+        const strokeSize = typeof data.strokeSize === 'number' ? data.strokeSize : 8;
+        drawCanvas2DStrokePolyline(ctx, strokes, strokeColor, strokeSize);
       } else {
         ctx.fillRect(0, 0, width, height);
       }
+    } else if (layer.type === 'sketch_guide') {
+      const strokes = Array.isArray(data.strokes) ? (data.strokes as StrokeSample[]) : null;
+      const bezierPoints = Array.isArray(data.bezierPoints)
+        ? (data.bezierPoints as BezierPoint[])
+        : [];
+      const sketchColor =
+        typeof data.sketchSemanticColor === 'string'
+          ? data.sketchSemanticColor
+          : fillHex;
+      const strokeSize = typeof data.strokeSize === 'number' ? data.strokeSize : 4;
+
+      if (strokes && strokes.length > 0) {
+        drawCanvas2DStrokePolyline(ctx, strokes, sketchColor, strokeSize);
+      } else if (bezierPoints.length > 0) {
+        const sampled = sampleBezierPath(bezierPoints, Boolean(data.closed ?? false), 16);
+        if (sampled.length > 0) {
+          ctx.beginPath();
+          ctx.moveTo(sampled[0].x, sampled[0].y);
+          for (let i = 1; i < sampled.length; i += 1) {
+            ctx.lineTo(sampled[i].x, sampled[i].y);
+          }
+          ctx.strokeStyle = sketchColor;
+          ctx.lineWidth = strokeSize;
+          ctx.stroke();
+        }
+      } else {
+        const bounds = estimateLayerBounds(layer);
+        ctx.strokeStyle = sketchColor;
+        ctx.strokeRect(bounds.x, bounds.y, bounds.width, bounds.height);
+      }
     } else {
       const bounds = estimateLayerBounds(layer);
-      if (layer.type === 'sketch_guide') {
-        ctx.strokeRect(bounds.x, bounds.y, bounds.width, bounds.height);
-      } else {
-        ctx.fillRect(bounds.x, bounds.y, bounds.width, bounds.height);
-      }
+      ctx.fillRect(bounds.x, bounds.y, bounds.width, bounds.height);
     }
 
     if (isSelected) {
-      const bounds = estimateLayerBounds(layer);
-      ctx.strokeStyle = '#2563EB';
-      ctx.lineWidth = Math.max(1, 2 / this.viewport.zoom);
-      ctx.strokeRect(bounds.x, bounds.y, bounds.width, bounds.height);
+      this.drawCanvas2DSelectionBox(ctx, layer);
     }
 
     ctx.restore();
+  }
+
+  private drawCanvas2DSelectionBox(ctx: CanvasRenderingContext2D, layer: LayerNode): void {
+    const bounds = estimateLayerBounds(layer);
+    const invZoom = 1 / Math.max(0.1, this.viewport.zoom);
+    ctx.strokeStyle = '#2563EB';
+    ctx.lineWidth = Math.max(1, 2 * invZoom);
+    ctx.strokeRect(bounds.x, bounds.y, bounds.width, bounds.height);
+
+    const sx = Math.max(0.1, Math.abs(layer.transform.scaleX));
+    const sy = Math.max(0.1, Math.abs(layer.transform.scaleY));
+    const hw = (4 * invZoom) / sx;
+    const hh = (4 * invZoom) / sy;
+
+    const handles = getTransformHandlePositions(layer, this.viewport.zoom);
+    const topMid = handles.find((h) => h.id === 'n');
+    const rotHandle = handles.find((h) => h.id === 'rotate');
+
+    if (topMid && rotHandle) {
+      ctx.beginPath();
+      ctx.moveTo(topMid.localX, topMid.localY);
+      ctx.lineTo(rotHandle.localX, rotHandle.localY);
+      ctx.stroke();
+      ctx.fillStyle = '#FFFFFF';
+      if (typeof ctx.arc === 'function') {
+        ctx.beginPath();
+        ctx.arc(rotHandle.localX, rotHandle.localY, hw * 1.15, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      } else {
+        ctx.fillRect(rotHandle.localX - hw, rotHandle.localY - hh, hw * 2, hh * 2);
+        ctx.strokeRect(rotHandle.localX - hw, rotHandle.localY - hh, hw * 2, hh * 2);
+      }
+    }
+
+    ctx.fillStyle = '#FFFFFF';
+    for (const h of handles) {
+      if (h.id === 'rotate') continue;
+      ctx.fillRect(h.localX - hw, h.localY - hh, hw * 2, hh * 2);
+      ctx.strokeRect(h.localX - hw, h.localY - hh, hw * 2, hh * 2);
+    }
+
+    if (layer.type === 'vector') {
+      const rawPoints = layer.data?.bezierPoints ?? layer.data?.vectorPath ?? layer.data?.points;
+      if (Array.isArray(rawPoints) && rawPoints.length > 0) {
+        ctx.strokeStyle = '#38BDF8';
+        ctx.lineWidth = Math.max(1, 1.5 * invZoom);
+        for (const pt of rawPoints as BezierPoint[]) {
+          if (Math.hypot(pt.inX - pt.x, pt.inY - pt.y) > 0.5) {
+            ctx.beginPath();
+            ctx.moveTo(pt.x, pt.y);
+            ctx.lineTo(pt.inX, pt.inY);
+            ctx.stroke();
+            ctx.fillRect(pt.inX - hw * 0.8, pt.inY - hh * 0.8, hw * 1.6, hh * 1.6);
+            ctx.strokeRect(pt.inX - hw * 0.8, pt.inY - hh * 0.8, hw * 1.6, hh * 1.6);
+          }
+          if (Math.hypot(pt.outX - pt.x, pt.outY - pt.y) > 0.5) {
+            ctx.beginPath();
+            ctx.moveTo(pt.x, pt.y);
+            ctx.lineTo(pt.outX, pt.outY);
+            ctx.stroke();
+            ctx.fillRect(pt.outX - hw * 0.8, pt.outY - hh * 0.8, hw * 1.6, hh * 1.6);
+            ctx.strokeRect(pt.outX - hw * 0.8, pt.outY - hh * 0.8, hw * 1.6, hh * 1.6);
+          }
+          ctx.fillRect(pt.x - hw, pt.y - hh, hw * 2, hh * 2);
+          ctx.strokeRect(pt.x - hw, pt.y - hh, hw * 2, hh * 2);
+        }
+      }
+    }
+  }
+
+  private drawCanvas2DTransientOverlay(
+    ctx: CanvasRenderingContext2D,
+    overlay: TransientOverlay,
+  ): void {
+    if (overlay.kind === 'stroke') {
+      drawCanvas2DStrokePolyline(ctx, overlay.points, overlay.color, overlay.size);
+      return;
+    }
+    if (overlay.kind === 'box') {
+      const { x, y, width, height } = overlay.box;
+      ctx.save();
+      if (overlay.tool === 'shape' && overlay.fillHex) {
+        ctx.globalAlpha = 0.55;
+        ctx.fillStyle = overlay.fillHex;
+        ctx.fillRect(x, y, width, height);
+        ctx.globalAlpha = 1;
+      }
+      ctx.strokeStyle =
+        overlay.tool === 'crop'
+          ? '#F59E0B'
+          : overlay.tool === 'region_ask'
+            ? '#818CF8'
+            : '#38BDF8';
+      ctx.lineWidth = Math.max(1, 2 / this.viewport.zoom);
+      ctx.setLineDash?.([6, 4]);
+      ctx.strokeRect(x, y, width, height);
+      ctx.restore();
+    }
   }
 
   setRenderLoop(
@@ -1241,6 +1758,10 @@ export class SkiaRenderer {
     this.renderLoopGetter = null;
     this.renderLoopOnFrame = null;
     this.releaseSurface();
+    this.relightEffect?.delete?.();
+    this.relightEffect = null;
+    this.relightEffectCompiled = false;
+    this.relightedCanvasCache.clear();
     this.ctx2d = null;
   }
 

@@ -158,6 +158,7 @@ export interface LogoGenerateRequest {
   frameStyle: string;
   lineStyle: string;
   primaryHex: string;
+  useAi?: boolean;
 }
 
 export interface LogoStudioPanelProps {
@@ -174,6 +175,8 @@ export interface LogoStudioPanelProps {
   onChangeLineStyle?: (nextLineStyle: string) => void;
   primaryHex?: string;
   onChangePrimaryHex?: (nextHex: string) => void;
+  useAiSvg?: boolean;
+  onChangeUseAiSvg?: (enabled: boolean) => void;
   layers?: readonly LayerNode[];
   selectedLayerId?: string | null;
   onSelectLayer?: (layerId: string) => void;
@@ -397,6 +400,8 @@ export function LogoStudioPanel({
   onChangeLineStyle,
   primaryHex,
   onChangePrimaryHex,
+  useAiSvg,
+  onChangeUseAiSvg,
   layers,
   selectedLayerId = null,
   onSelectLayer,
@@ -417,12 +422,21 @@ export function LogoStudioPanel({
   const [internalLineStyle, setInternalLineStyle] = useState<string>(fallbackCard.lineStyle);
   const [internalPrimaryHex, setInternalPrimaryHex] = useState<string>(fallbackCard.primaryHex);
   const [colorRoleMode, setColorRoleMode] = useState<'background' | 'accent'>('background');
+  const [internalUseAiSvg, setInternalUseAiSvg] = useState<boolean>(false);
+  const [aiToggleTouched, setAiToggleTouched] = useState<boolean>(false);
 
   const activeStyle = selectedStyle ?? internalStyle;
   const activeColorRule = selectedColorRule ?? internalColorRule;
   const activeFrameStyle = selectedFrameStyle ?? internalFrameStyle;
   const activeLineStyle = selectedLineStyle ?? internalLineStyle;
   const activePrimaryHex = primaryHex ?? internalPrimaryHex;
+  const activeUseAiSvg = useAiSvg ?? internalUseAiSvg;
+
+  const handleToggleAiSvg = (nextEnabled: boolean) => {
+    setAiToggleTouched(true);
+    setInternalUseAiSvg(nextEnabled);
+    onChangeUseAiSvg?.(nextEnabled);
+  };
 
   const updateStyle = (next: string) => {
     setInternalStyle(next);
@@ -507,14 +521,18 @@ export function LogoStudioPanel({
   const generatedRoleCount = logoLayersByRole.size;
 
   const handleGenerateClick = () => {
-    onGenerateLogo({
+    const basePayload: LogoGenerateRequest = {
       brandName: brandName.trim() || 'OTORESIM',
       style: activeStyle,
       colorRule: activeColorRule,
       frameStyle: activeFrameStyle,
       lineStyle: activeLineStyle,
       primaryHex: computedPalette.primaryHex,
-    });
+    };
+    if (aiToggleTouched || useAiSvg !== undefined) {
+      basePayload.useAi = activeUseAiSvg;
+    }
+    onGenerateLogo(basePayload);
   };
 
   const handleApplyFullCard = (card: DesignTheoryCard) => {
@@ -564,6 +582,58 @@ export function LogoStudioPanel({
           </span>
         </div>
         <span className="studio-badge">SVG · 4 Katman</span>
+      </div>
+
+      {/* Yapışkan Üst Logo Oluştur + AI Özgün SVG Çubuğu */}
+      <div
+        style={{
+          position: 'sticky',
+          top: -12,
+          zIndex: 5,
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 6,
+          padding: '8px 10px',
+          margin: '0 -2px',
+          borderRadius: 'var(--studio-radius-md)',
+          background: 'var(--studio-bg-elevated)',
+          border: '1px solid var(--studio-border-strong)',
+          boxShadow: '0 6px 18px rgba(0, 0, 0, 0.35)',
+        }}
+      >
+        <button
+          type="button"
+          className="studio-btn studio-btn-primary"
+          style={{ width: '100%', height: 34, fontWeight: 700 }}
+          disabled={isGenerating}
+          onClick={handleGenerateClick}
+        >
+          <Wand2 size={14} />
+          <span>{isGenerating ? 'Logo Oluşturuluyor...' : 'Logo Oluştur'}</span>
+        </button>
+
+        <label
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 8,
+            fontSize: 11,
+            color: 'var(--studio-text-secondary)',
+            cursor: 'pointer',
+          }}
+        >
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+            <Sparkles size={12} style={{ color: 'var(--studio-accent-indigo)' }} />
+            <span>AI Özgün SVG (EXPERT)</span>
+          </span>
+          <input
+            type="checkbox"
+            aria-label="AI Özgün SVG"
+            checked={activeUseAiSvg}
+            onChange={(e) => handleToggleAiSvg(e.target.checked)}
+          />
+        </label>
       </div>
 
       {/* 1. Marka Adı & Ana Renk */}

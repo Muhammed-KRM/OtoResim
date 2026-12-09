@@ -60,6 +60,7 @@ EDITOR_COMMAND_SPECS: dict[str, dict[str, Any]] = {
         "parameters": {
             "type": "object",
             "properties": {
+                "layerId": {"type": "string", "minLength": 1},
                 "name": {"type": "string", "minLength": 1},
                 "type": {"type": "string", "enum": _LAYER_TYPE_ENUM},
                 "semanticRole": {"type": "string"},
@@ -238,6 +239,7 @@ EDITOR_COMMAND_SPECS: dict[str, dict[str, Any]] = {
         "parameters": {
             "type": "object",
             "properties": {
+                "layerId": {"type": "string", "minLength": 1},
                 "text": {"type": "string", "minLength": 1},
                 "x": {"type": "number"},
                 "y": {"type": "number"},

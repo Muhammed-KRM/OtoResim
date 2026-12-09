@@ -53,6 +53,12 @@ export interface Canvas2dRelightOptions {
   strength: number;
 }
 
+export interface NormalizedRelightConfig extends Canvas2dRelightOptions {
+  enabled: boolean;
+  rimRgbNormalized: [number, number, number];
+  targetLab: [number, number, number];
+}
+
 function parseHexRgb(hex: string): [number, number, number] {
   const clean = hex.trim().replace('#', '');
   const full =
@@ -72,11 +78,126 @@ function parseHexRgb(hex: string): [number, number, number] {
 }
 
 /**
+ * Normalizes `layer.data.relight` (from either `RelightControlsSection` or `relight.live_apply`)
+ * into a unified shader configuration. Returns null if relight is absent or disabled.
+ */
+export function normalizeRelightConfig(raw: unknown): NormalizedRelightConfig | null {
+  if (!raw || typeof raw !== 'object') {
+    return null;
+  }
+  const obj = raw as Record<string, unknown>;
+  if (obj.enabled === false) {
+    return null;
+  }
+
+  const rawStrength =
+    typeof obj.strength === 'number'
+      ? obj.strength
+      : typeof obj.rimStrength === 'number'
+        ? obj.rimStrength
+        : 0.5;
+  const normStrength = Number.isFinite(rawStrength)
+    ? Math.max(0, Math.min(1, rawStrength > 1 ? rawStrength / 100 : rawStrength))
+    : 0;
+
+  if (normStrength <= 0 && obj.enabled !== true) {
+    return null;
+  }
+
+  const rawWarm =
+    typeof obj.warmShift === 'number'
+      ? obj.warmShift
+      : typeof obj.temperature === 'number'
+        ? obj.temperature
+        : 0;
+  const normWarm = Number.isFinite(rawWarm)
+    ? Math.max(-1, Math.min(1, Math.abs(rawWarm) > 1 ? rawWarm / 100 : rawWarm))
+    : 0;
+
+  const lightAngleDeg =
+    typeof obj.lightAngleDeg === 'number' && Number.isFinite(obj.lightAngleDeg)
+      ? obj.lightAngleDeg
+      : 45;
+  const rimColorHex =
+    typeof obj.rimColorHex === 'string' && obj.rimColorHex.trim()
+      ? obj.rimColorHex.trim()
+      : '#60A5FA';
+
+  const [r, g, b] = parseHexRgb(rimColorHex);
+  const targetLab: [number, number, number] =
+    Array.isArray(obj.targetLab) && obj.targetLab.length >= 3
+      ? [
+          Number(obj.targetLab[0]) || 65,
+          Number(obj.targetLab[1]) || 0,
+          Number(obj.targetLab[2]) || 0,
+        ]
+      : [65, normWarm * 24, normWarm * 58];
+
+  return {
+    enabled: true,
+    warmShift: normWarm,
+    strength: normStrength,
+    lightAngleDeg,
+    rimColorHex,
+    rimRgbNormalized: [r / 255, g / 255, b / 255],
+    targetLab,
+  };
+}
+
+/**
  * CanvasKit RuntimeEffect mevcutsa SkSL relight shader'ini derler; yoksa null dondurur.
  */
 export function compileLiveRelightShader(ck: any): any | null {
   try {
     return ck?.RuntimeEffect?.Make?.(RELIGHT_SKSL_SOURCE) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Builds a CanvasKit SkSL RuntimeEffect shader bound to `skImage` for 0ms GPU relighting.
+ */
+export function createLiveRelightSkiaShader(
+  ck: any,
+  effect: any,
+  skImage: any,
+  width: number,
+  height: number,
+  config: NormalizedRelightConfig,
+): { shader: any; imageShader: any } | null {
+  if (!ck || !effect || !skImage) return null;
+  if (
+    typeof skImage.makeShaderOptions !== 'function' ||
+    typeof effect.makeShaderWithChildren !== 'function'
+  ) {
+    return null;
+  }
+  try {
+    const clampMode = ck.TileMode?.Clamp ?? 0;
+    const filterMode = ck.FilterMode?.Linear ?? 1;
+    const mipmapMode = ck.MipmapMode?.None ?? 0;
+    const imageShader = skImage.makeShaderOptions(clampMode, clampMode, filterMode, mipmapMode);
+    if (!imageShader) return null;
+
+    const uniforms = [
+      width,
+      height,
+      config.strength,
+      config.targetLab[0],
+      config.targetLab[1],
+      config.targetLab[2],
+      config.rimRgbNormalized[0],
+      config.rimRgbNormalized[1],
+      config.rimRgbNormalized[2],
+      (config.lightAngleDeg * Math.PI) / 180,
+    ];
+    const shader = effect.makeShaderWithChildren(uniforms, [imageShader]);
+    if (!shader) {
+      imageShader.delete?.();
+      return null;
+    }
+    return { shader, imageShader };
   } catch {
     return null;
   }

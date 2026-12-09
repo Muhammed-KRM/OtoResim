@@ -5,11 +5,18 @@ import type {
 
 export type ToolId =
   | 'move'
-  | 'brush'
+  | 'marquee'
+  | 'smart_cutout'
   | 'pen'
+  | 'node_bend'
+  | 'brush'
+  | 'sketch_guide'
+  | 'eraser'
   | 'text'
   | 'shape'
-  | 'sketch_guide'
+  | 'region_ask'
+  | 'crop'
+  | 'eyedropper'
   | 'hand'
   | 'zoom';
 
@@ -22,22 +29,37 @@ export interface ToolOptions {
 
 export const TOOL_SHORTCUTS: Readonly<Record<string, ToolId>> = {
   v: 'move',
-  b: 'brush',
+  m: 'marquee',
+  w: 'smart_cutout',
   p: 'pen',
+  a: 'node_bend',
+  b: 'brush',
+  k: 'sketch_guide',
+  g: 'sketch_guide',
+  e: 'eraser',
   t: 'text',
   u: 'shape',
-  g: 'sketch_guide',
+  q: 'region_ask',
+  c: 'crop',
+  i: 'eyedropper',
   h: 'hand',
   z: 'zoom',
 };
 
 const TOOL_TO_SHORTCUT: Readonly<Record<ToolId, string>> = {
   move: 'V',
-  brush: 'B',
+  marquee: 'M',
+  smart_cutout: 'W',
   pen: 'P',
+  node_bend: 'A',
+  brush: 'B',
+  sketch_guide: 'K',
+  eraser: 'E',
   text: 'T',
   shape: 'U',
-  sketch_guide: 'G',
+  region_ask: 'Q',
+  crop: 'C',
+  eyedropper: 'I',
   hand: 'H',
   zoom: 'Z',
 };

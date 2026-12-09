@@ -22,6 +22,7 @@ from api.core.observability import get_correlation_id, trace_call
 from api.core.security import redact_secrets
 from api.db.log_repository import LogRepository
 from api.providers.antigravity_proxy import AntigravityProxyClient
+from api.routers.vision_router import cutout_solid_backdrop_and_refine
 from api.vision.layer_decomposer import encode_rgba_to_png_b64
 
 WsSendFn = Callable[[dict[str, Any]], Awaitable[Any]]
@@ -79,6 +80,31 @@ _DRAW_ACTION_KEYWORDS = (
 )
 
 
+def _is_clear_canvas_request(message: str) -> bool:
+    lowered = message.strip().lower()
+    ascii_norm = (
+        lowered.replace("ı", "i")
+        .replace("ş", "s")
+        .replace("ğ", "g")
+        .replace("ü", "u")
+        .replace("ö", "o")
+        .replace("ç", "c")
+    )
+    clear_phrases = (
+        "tuvali temizle",
+        "her seyi sil",
+        "tumunu sil",
+        "tum katmanlari sil",
+        "hepsini sil",
+        "sahneyi sifirla",
+        "tuvali sifirla",
+        "clear canvas",
+        "reset canvas",
+        "delete all layers",
+    )
+    return any(phrase in ascii_norm for phrase in clear_phrases)
+
+
 def _should_generate_image_asset(
     message: str,
     mode: str,
@@ -100,8 +126,7 @@ def _should_generate_image_asset(
 def _pick_rare_font_for_context(context_text: str) -> str:
     lowered = context_text.lower()
     if any(
-        k in lowered
-        for k in ("resmi", "kurumsal", "klasik", "saray", "kulup", "kulüb", "oyun")
+        k in lowered for k in ("resmi", "kurumsal", "klasik", "saray", "kulup", "kulüb", "oyun")
     ):
         return "Cinzel Decorative"
     if any(k in lowered for k in ("bilim", "teknoloji", "siber", "oyuncu", "espor")):
@@ -258,6 +283,7 @@ def _split_generated_image_into_layers(
         )
     return layer_cmds
 
+
 _DISCOVER_SYSTEM_PROMPT = (
     "Sen OtoResim'in AI Tasarim Danismanisin. Kullanici henuz fikir/oneri soruyor veya tasarim "
     "yonunu netlestiriyor. Tuvale HENUZ katman ekleme (arac cagirma). "
@@ -350,6 +376,7 @@ def _build_clarification_options(message: str) -> list[dict[str, str]]:
             ),
         },
     ]
+
 
 _VERIFY_SYSTEM_PROMPT = (
     "Uygulanan tasarim yamasindan sonraki tuval goruntusunu incele. "
@@ -568,6 +595,64 @@ class DesignDirectorOrchestrator:
         layer_count = len(layers)
         gears = self._resolve_gear_models(model_overrides)
 
+        if _is_clear_canvas_request(message):
+            canvas_w = int(safe_scene.get("width") or 1920)
+            canvas_h = int(safe_scene.get("height") or 1080)
+            delete_cmds: list[dict[str, Any]] = [
+                {"commandId": "layer.delete", "params": {"layerId": str(lyr["id"])}}
+                for lyr in layers
+                if isinstance(lyr, dict) and str(lyr.get("id") or "").strip()
+            ]
+            clear_patch: dict[str, Any] | None = None
+            if delete_cmds:
+                clear_patch = build_ghost_patch(
+                    delete_cmds,
+                    summary="Tuvali Temizle",
+                    rationale=f"Mevcut {len(delete_cmds)} katman sahneden kaldırılıyor.",
+                    canvas_width=canvas_w,
+                    canvas_height=canvas_h,
+                )
+                clear_reply = (
+                    f"Tuvaldeki mevcut {len(delete_cmds)} katmanı silmek için "
+                    "temizleme yaması hazırlandı."
+                )
+            else:
+                clear_reply = "Tuval zaten boş; silinecek katman bulunamadı."
+
+            executed_verification = False
+            if clear_patch is not None and ws_send is not None:
+                await ws_send(
+                    {
+                        "type": "ghost_patch",
+                        "patch": clear_patch,
+                        "correlationId": cid,
+                    }
+                )
+                executed_verification = await self._run_visual_verification(
+                    cid=cid,
+                    ghost_patch=clear_patch,
+                    fast_model=gears["fast"],
+                    ws_send=ws_send,
+                )
+
+            if self._log_repo is not None:
+                await self._log_repo.write_system_log(
+                    correlation_id=cid,
+                    event_code="AGENT_CLEAR_CANVAS",
+                    message="Clear canvas commands generated",
+                    source="agent",
+                    extra={"projectId": project_id, "deletedCount": len(delete_cmds)},
+                )
+
+            return {
+                "reply": clear_reply,
+                "ghostPatch": clear_patch,
+                "clarificationOptions": [],
+                "executedVerification": executed_verification,
+                "modelUsed": gears["fast"],
+                "correlationId": cid,
+            }
+
         if ws_send is not None:
             await ws_send(
                 {
@@ -585,10 +670,7 @@ class DesignDirectorOrchestrator:
         )
         mode = str(safe_scene.get("mode") or "free")
         is_discovery = _is_advice_discovery_request(message, intent_info)
-        should_gen_image = (
-            not is_discovery
-            and _should_generate_image_asset(message, mode, history)
-        )
+        should_gen_image = not is_discovery and _should_generate_image_asset(message, mode, history)
         selected_model = self._select_execution_model(
             gears=gears,
             layer_count=layer_count,
@@ -607,9 +689,7 @@ class DesignDirectorOrchestrator:
             )
 
         history_text = " ".join(
-            str(h.get("content") or "")
-            for h in (history or [])[-8:]
-            if isinstance(h, dict)
+            str(h.get("content") or "") for h in (history or [])[-8:] if isinstance(h, dict)
         )
         full_context_text = f"{history_text}\n{message}".strip()
 
@@ -626,26 +706,24 @@ class DesignDirectorOrchestrator:
                 bg_hex = "#F8FAFC"
 
             img_prompt = (
-                "Professional minimalist vector emblem mascot logo artwork, centered on a solid "
-                f"{bg_hex} background. Primary accent color {accent_hex}. "
-                f"Design brief: {full_context_text[:900]}. "
-                "Crisp geometric shapes, clean silhouettes, high contrast, studio quality, "
-                "bespoke typography style, no blurry text, no watermark."
+                "Isolated central mascot/subject illustration ONLY, STRICTLY NO TEXT, NO LETTERS, "
+                "NO BORDER FRAME, centered on flat solid #0F172A backdrop. "
+                f"Primary accent color {accent_hex}. Subject brief: {full_context_text[:700]}. "
+                "Crisp vector-style silhouette, clean edges, high contrast, "
+                "studio quality, no watermark."
             )
             try:
                 img_res = await self._proxy_client.generate_image(img_prompt)
                 img_b64 = base64.b64encode(img_res.image_bytes).decode("ascii")
                 data_uri = f"data:{img_res.mime_type};base64,{img_b64}"
-                size = min(canvas_w, canvas_h) - 180
+                size = max(240, min(canvas_w, canvas_h) - 240)
                 img_x = max(0, (canvas_w - size) // 2)
-                img_y = max(20, (canvas_h - size) // 2)
+                img_y = max(
+                    20, (canvas_h - size) // 2 - (40 if (brand_title or mode == "logo") else 0)
+                )
 
-                split_layers = _split_generated_image_into_layers(
-                    img_res.image_bytes,
-                    target_x=img_x,
-                    target_y=img_y,
-                    target_size=size,
-                    brand_title=brand_title,
+                subject_rgba = cutout_solid_backdrop_and_refine(
+                    img_res.image_bytes, crop_to_alpha=True
                 )
 
                 img_commands: list[dict[str, Any]] = [
@@ -659,13 +737,128 @@ class DesignDirectorOrchestrator:
                             "y": 0,
                             "width": canvas_w,
                             "height": canvas_h,
-                            "data": {"width": canvas_w, "height": canvas_h, "fillHex": bg_hex},
+                            "data": {
+                                "shapeKind": "rect",
+                                "shape": "rect",
+                                "width": canvas_w,
+                                "height": canvas_h,
+                                "fillHex": bg_hex,
+                            },
                         },
                     },
                 ]
-                if split_layers:
-                    img_commands.extend(split_layers)
+
+                if subject_rgba is not None:
+                    frame_kind = (
+                        "hexagon"
+                        if any(
+                            k in full_context_text.lower()
+                            for k in (
+                                "altıgen",
+                                "altigen",
+                                "hexagon",
+                                "kalkan",
+                                "oyun",
+                                "kulüp",
+                                "kulub",
+                                "rozet",
+                                "arması",
+                                "armasi",
+                            )
+                        )
+                        else "circle"
+                    )
+                    frame_fill = "#1E293B" if bg_hex != "#F8FAFC" else "#E2E8F0"
+                    img_commands.append(
+                        {
+                            "commandId": "layer.create",
+                            "params": {
+                                "name": "Dış Çerçeve",
+                                "type": "shape",
+                                "semanticRole": "outer_frame",
+                                "x": img_x,
+                                "y": img_y,
+                                "width": size,
+                                "height": size,
+                                "data": {
+                                    "shapeKind": frame_kind,
+                                    "shape": frame_kind,
+                                    "width": size,
+                                    "height": size,
+                                    "fillHex": frame_fill,
+                                    "strokeHex": accent_hex,
+                                    "strokeWidth": 6,
+                                },
+                            },
+                        }
+                    )
+
+                    src_h, src_w = subject_rgba.shape[:2]
+                    max_sub_dim = max(64, int(round(size * 0.78)))
+                    scale = min(max_sub_dim / max(1, src_w), max_sub_dim / max(1, src_h))
+                    sub_w = max(16, int(round(src_w * scale)))
+                    sub_h = max(16, int(round(src_h * scale)))
+                    sub_x = max(0, img_x + (size - sub_w) // 2)
+                    sub_y = max(0, img_y + (size - sub_h) // 2)
+                    clean_b64 = encode_rgba_to_png_b64(subject_rgba)
+
+                    img_commands.append(
+                        {
+                            "commandId": "layer.create",
+                            "params": {
+                                "name": f"{brand_title or 'AI'} Özne",
+                                "type": "raster",
+                                "semanticRole": "subject",
+                                "x": sub_x,
+                                "y": sub_y,
+                                "width": sub_w,
+                                "height": sub_h,
+                                "data": {
+                                    "width": sub_w,
+                                    "height": sub_h,
+                                    "imageB64": clean_b64,
+                                    "mimeType": "image/png",
+                                    "dataUri": f"data:image/png;base64,{clean_b64}",
+                                },
+                            },
+                        }
+                    )
+
+                    if brand_title or mode == "logo":
+                        display_title = (brand_title or "OTO RESIM").upper()
+                        text_layer_id = f"text-brand-{cid[:8]}"
+                        img_commands.append(
+                            {
+                                "commandId": "text.create",
+                                "params": {
+                                    "layerId": text_layer_id,
+                                    "name": brand_title or display_title,
+                                    "text": display_title,
+                                    "x": max(80, canvas_w // 2 - 260),
+                                    "y": min(canvas_h - 60, img_y + size + 28),
+                                    "fontSize": 56,
+                                    "fontFamily": rare_font,
+                                    "fontWeight": "700",
+                                    "color": accent_hex,
+                                },
+                            }
+                        )
+                        if mode == "logo" or any(
+                            k in full_context_text.lower()
+                            for k in ("kavis", "yay", "arc", "warp", "logo")
+                        ):
+                            img_commands.append(
+                                {
+                                    "commandId": "text.warp_edge",
+                                    "params": {
+                                        "layerId": text_layer_id,
+                                        "warpMode": "arc",
+                                        "strength": 18,
+                                    },
+                                }
+                            )
                 else:
+                    # Decode edilemeyen test/sahte PNG baytlari icin geriye donuk uyumlu fallback
                     img_commands.append(
                         {
                             "commandId": "layer.create",
@@ -707,24 +900,40 @@ class DesignDirectorOrchestrator:
                 part_count = max(1, len(img_commands) - 1)
                 ghost_patch = build_ghost_patch(
                     img_commands,
-                    summary=f"{brand_title or 'Özel'} Parçalı AI Taslağı",
+                    summary=f"{brand_title or 'Özel'} Hibrit AI Taslağı",
                     rationale=(
-                        f"{img_res.model_name} ile üretildi ve {part_count} seçilebilir "
-                        f"katmana ayrıştırıldı ({accent_hex} vurgu, '{rare_font}' stili)."
+                        f"{img_res.model_name} ile izole özne üretildi ve düzenlenebilir "
+                        f"katmanlarla ({accent_hex} vurgu, '{rare_font}' tipografi) birleştirildi."
                     ),
                     canvas_width=canvas_w,
                     canvas_height=canvas_h,
                 )
+
+                executed_verification = False
+                if ws_send is not None:
+                    await ws_send(
+                        {
+                            "type": "ghost_patch",
+                            "patch": ghost_patch,
+                            "correlationId": cid,
+                        }
+                    )
+                    executed_verification = await self._run_visual_verification(
+                        cid=cid,
+                        ghost_patch=ghost_patch,
+                        fast_model=gears["fast"],
+                        ws_send=ws_send,
+                    )
+
                 return {
                     "reply": (
-                        f"İsteğiniz doğrultusunda ({accent_hex} ana renk, {bg_hex} zemin ve "
-                        f"nadir '{rare_font}' stiliyle) görsel üretilip {part_count} ayrı "
-                        "seçilebilir katmana bölündü. Sağdaki Katmanlar listesinden her parçayı "
-                        "ayrı seçip taşıyabilir veya gizleyebilirsiniz."
+                        f"İsteğiniz doğrultusunda izole özne ({img_res.model_name}) ve "
+                        f"düzenlenebilir katmanlar ({accent_hex} vurgu, '{rare_font}' yazı tipi, "
+                        f"{part_count} katman/efekt) hibrit olarak sahneye eklendi."
                     ),
                     "ghostPatch": ghost_patch,
                     "clarificationOptions": [],
-                    "executedVerification": False,
+                    "executedVerification": executed_verification,
                     "modelUsed": img_res.model_name,
                     "correlationId": cid,
                 }

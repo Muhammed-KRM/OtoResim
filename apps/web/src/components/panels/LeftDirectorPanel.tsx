@@ -9,6 +9,7 @@ import {
   Crosshair,
   Layers,
   Loader2,
+  Paintbrush,
   Send,
   Sparkles,
   Square,
@@ -17,6 +18,7 @@ import {
   WifiOff,
   X,
 } from 'lucide-react';
+import type { SketchSemanticColor } from '../../engine/commands/handlers/layerCommands.js';
 import type {
   AgentChatMessage,
   PendingGhostPatchView,
@@ -25,6 +27,22 @@ import type {
 import type { WsStatus } from '../../services/wsClient.js';
 
 export type DirectorSuggestedPatch = GhostPatch | PendingGhostPatchView;
+export type DirectorPanelTab = 'director' | 'sketch';
+
+export interface SketchLegendEntryItem {
+  colorHex: SketchSemanticColor;
+  colorName: string;
+  label: string;
+  semanticRole: string;
+}
+
+export const DEFAULT_SKETCH_LEGEND_ITEMS: readonly SketchLegendEntryItem[] = [
+  { colorHex: '#FF0000', colorName: 'Kırmızı', label: 'Bitkiler', semanticRole: 'object_focus' },
+  { colorHex: '#00C853', colorName: 'Yeşil', label: 'Taşlar', semanticRole: 'accessory' },
+  { colorHex: '#0066FF', colorName: 'Mavi', label: 'Su / Arka Plan', semanticRole: 'background_element' },
+  { colorHex: '#FFD600', colorName: 'Sarı', label: 'Işık Yönü', semanticRole: 'light_direction' },
+  { colorHex: '#9C27B0', colorName: 'Mor', label: 'Sis / Efekt', semanticRole: 'atmosphere' },
+] as const;
 
 export interface LeftDirectorPanelProps {
   messages: readonly AgentChatMessage[];
@@ -41,6 +59,14 @@ export interface LeftDirectorPanelProps {
   collapsed?: boolean;
   draftValue?: string;
   starterPrompts?: readonly string[];
+  activeTab?: DirectorPanelTab;
+  onTabChange?: (tab: DirectorPanelTab) => void;
+  activeSketchColor?: SketchSemanticColor;
+  onSelectSketchColor?: (colorHex: SketchSemanticColor) => void;
+  sketchLegend?: readonly SketchLegendEntryItem[];
+  onChangeSketchLegend?: (nextLegend: SketchLegendEntryItem[]) => void;
+  onGenerateSketchLayers?: (legend: SketchLegendEntryItem[]) => void | Promise<void>;
+  isGeneratingSketch?: boolean;
   onToggleCollapse?: (nextCollapsed: boolean) => void;
   onToggleDeepThink: (enabled: boolean) => void;
   onToggleRegionAsk?: () => void;
@@ -96,6 +122,14 @@ export function LeftDirectorPanel({
   collapsed: controlledCollapsed,
   draftValue,
   starterPrompts = DEFAULT_STARTER_PROMPTS,
+  activeTab: controlledActiveTab,
+  onTabChange,
+  activeSketchColor,
+  onSelectSketchColor,
+  sketchLegend: controlledSketchLegend,
+  onChangeSketchLegend,
+  onGenerateSketchLayers,
+  isGeneratingSketch = false,
   onToggleCollapse,
   onToggleDeepThink,
   onToggleRegionAsk,
@@ -109,6 +143,33 @@ export function LeftDirectorPanel({
 }: LeftDirectorPanelProps) {
   const [internalCollapsed, setInternalCollapsed] = useState(false);
   const [internalDraft, setInternalDraft] = useState('');
+  const [internalTab, setInternalTab] = useState<DirectorPanelTab>('director');
+  const [internalLegend, setInternalLegend] = useState<SketchLegendEntryItem[]>(() =>
+    DEFAULT_SKETCH_LEGEND_ITEMS.map((item) => ({ ...item })),
+  );
+  const currentTab = controlledActiveTab ?? internalTab;
+  const currentLegend =
+    controlledSketchLegend && controlledSketchLegend.length > 0
+      ? controlledSketchLegend
+      : internalLegend;
+
+  const setCurrentTab = (next: DirectorPanelTab) => {
+    if (controlledActiveTab === undefined) {
+      setInternalTab(next);
+    }
+    onTabChange?.(next);
+  };
+
+  const updateLegendLabel = (colorHex: SketchSemanticColor, nextLabel: string) => {
+    const updated = currentLegend.map((item) =>
+      item.colorHex === colorHex ? { ...item, label: nextLabel } : { ...item },
+    );
+    if (!controlledSketchLegend) {
+      setInternalLegend(updated);
+    }
+    onChangeSketchLegend?.(updated);
+  };
+
   const draft = draftValue !== undefined ? draftValue : internalDraft;
   const setDraft = (next: string) => {
     if (draftValue === undefined) {
@@ -270,34 +331,183 @@ export function LeftDirectorPanel({
           </div>
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+        <div
+          role="tablist"
+          aria-label="Sol Panel Sekmeleri"
+          style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 4 }}
+        >
           <button
             type="button"
-            role="switch"
-            aria-checked={deepThink}
-            className={`studio-btn ${deepThink ? 'studio-btn-primary' : ''}`}
-            onClick={() => onToggleDeepThink(!deepThink)}
-            style={{ flex: 1, height: 28, fontSize: 11, padding: '0 8px' }}
+            role="tab"
+            aria-selected={currentTab === 'director'}
+            className={`studio-btn ${currentTab === 'director' ? 'studio-btn-primary' : ''}`}
+            style={{ height: 26, fontSize: 11, padding: '0 6px' }}
+            onClick={() => setCurrentTab('director')}
           >
-            <Brain size={13} />
-            <span>Derin Düşün (Hydrogen)</span>
+            <Sparkles size={12} />
+            <span>AI Yönetmen</span>
           </button>
-
           <button
             type="button"
-            aria-pressed={regionAskActive}
-            className={`studio-btn ${regionAskActive ? 'studio-btn-primary' : ''}`}
-            onClick={() => onToggleRegionAsk?.()}
-            title="Tuvalde bölge seçip AI Yönetmen'e soru sor (Kısayol: Q)"
-            style={{ height: 28, fontSize: 11, padding: '0 8px', whiteSpace: 'nowrap' }}
+            role="tab"
+            aria-selected={currentTab === 'sketch'}
+            className={`studio-btn ${currentTab === 'sketch' ? 'studio-btn-primary' : ''}`}
+            style={{ height: 26, fontSize: 11, padding: '0 6px' }}
+            onClick={() => setCurrentTab('sketch')}
           >
-            <Crosshair size={13} />
-            <span>Bölge Sor (Q)</span>
+            <Paintbrush size={12} />
+            <span>Renk Eskiz</span>
           </button>
         </div>
+
+        {currentTab === 'director' && (
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={deepThink}
+              className={`studio-btn ${deepThink ? 'studio-btn-primary' : ''}`}
+              onClick={() => onToggleDeepThink(!deepThink)}
+              style={{ flex: 1, height: 28, fontSize: 11, padding: '0 8px' }}
+            >
+              <Brain size={13} />
+              <span>Derin Düşün (Hydrogen)</span>
+            </button>
+
+            <button
+              type="button"
+              aria-pressed={regionAskActive}
+              className={`studio-btn ${regionAskActive ? 'studio-btn-primary' : ''}`}
+              onClick={() => onToggleRegionAsk?.()}
+              title="Tuvalde bölge seçip AI Yönetmen'e soru sor (Kısayol: Q)"
+              style={{ height: 28, fontSize: 11, padding: '0 8px', whiteSpace: 'nowrap' }}
+            >
+              <Crosshair size={13} />
+              <span>Bölge Sor (Q)</span>
+            </button>
+          </div>
+        )}
       </div>
 
-      {/* Kaydırılabilir Sohbet ve Kart Akışı */}
+      {currentTab === 'sketch' ? (
+        <div
+          role="tabpanel"
+          aria-label="Renk Eskiz Paneli"
+          style={{
+            flex: 1,
+            minHeight: 0,
+            overflowY: 'auto',
+            padding: 12,
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 10,
+          }}
+        >
+          <div
+            style={{
+              fontSize: 11,
+              color: 'var(--studio-text-secondary)',
+              background: 'var(--studio-bg-input)',
+              border: '1px solid var(--studio-border-subtle)',
+              borderRadius: 'var(--studio-radius-md)',
+              padding: '8px 10px',
+            }}
+          >
+            <strong>Renk Eskizi (K)</strong> fırçasıyla tuvale renkli bölgeler çizin. Her rengin
+            anlamını aşağıdan düzenleyip ayrı şeffaf AI katmanlarına dönüştürebilirsiniz.
+          </div>
+
+          <div
+            role="list"
+            aria-label="Renk Anlam Listesi"
+            style={{ display: 'flex', flexDirection: 'column', gap: 8 }}
+          >
+            {currentLegend.map((item) => {
+              const isSelectedColor = activeSketchColor === item.colorHex;
+              return (
+                <div
+                  key={item.colorHex}
+                  role="listitem"
+                  data-sketch-color={item.colorHex}
+                  style={{
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 4,
+                    padding: '7px 8px',
+                    borderRadius: 'var(--studio-radius-sm)',
+                    border: isSelectedColor
+                      ? '1px solid var(--studio-accent-blue)'
+                      : '1px solid var(--studio-border-subtle)',
+                    background: isSelectedColor
+                      ? 'rgba(59, 130, 246, 0.14)'
+                      : 'var(--studio-bg-elevated)',
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                    <button
+                      type="button"
+                      aria-label={`${item.colorName} fırça rengini seç`}
+                      aria-pressed={isSelectedColor}
+                      onClick={() => onSelectSketchColor?.(item.colorHex)}
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 6,
+                        padding: 0,
+                        border: 'none',
+                        background: 'transparent',
+                        color: 'var(--studio-text-primary)',
+                        fontSize: 11,
+                        fontWeight: 600,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      <span
+                        aria-hidden="true"
+                        style={{
+                          width: 12,
+                          height: 12,
+                          borderRadius: 999,
+                          backgroundColor: item.colorHex,
+                          border: '1px solid rgba(255,255,255,0.45)',
+                        }}
+                      />
+                      <span>{item.colorName}</span>
+                    </button>
+                    <span style={{ fontSize: 10, fontFamily: 'monospace', color: 'var(--studio-text-muted)' }}>
+                      {item.colorHex}
+                    </span>
+                  </div>
+
+                  <input
+                    type="text"
+                    className="prop-input"
+                    aria-label={`${item.colorName} anlamı`}
+                    value={item.label}
+                    onChange={(e) => updateLegendLabel(item.colorHex, e.target.value)}
+                    placeholder="Örn. Bitkiler, Taşlar, Işık Yönü"
+                  />
+                </div>
+              );
+            })}
+          </div>
+
+          <button
+            type="button"
+            className="studio-btn studio-btn-primary"
+            disabled={isGeneratingSketch}
+            style={{ width: '100%', height: 34, marginTop: 'auto' }}
+            onClick={() => {
+              onGenerateSketchLayers?.(currentLegend.map((entry) => ({ ...entry })));
+            }}
+          >
+            {isGeneratingSketch ? <Loader2 size={14} /> : <Wand2 size={14} />}
+            <span>{isGeneratingSketch ? 'Katmanlar Üretiliyor...' : 'Katmanları Üret'}</span>
+          </button>
+        </div>
+      ) : (
+        <>
+          {/* Kaydırılabilir Sohbet ve Kart Akışı */}
       <div
         className="director-thread"
         role="log"
@@ -807,6 +1017,8 @@ export function LeftDirectorPanel({
           </div>
         </form>
       </div>
+        </>
+      )}
     </aside>
   );
 }

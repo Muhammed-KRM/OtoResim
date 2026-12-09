@@ -2,7 +2,7 @@
 
 > [!IMPORTANT]
 > **YAPAY ZEKA AJANI / YENİ BİLGİSAYAR İÇİN ZORUNLU BAŞLANGIÇ TALİMATI:**
-> 1. Bu döküman **OtoResim** projesinin `Faz 0..7` tamamlanmış **Resmi Devir Teslim ve Kurulum Raporudur** (`Devir #008`).
+> 1. Bu döküman **OtoResim** projesinin `Faz 0..7` ve `Faz R1..R6` (18 eksik kapatma & tam entegrasyon) tamamlanmış **Resmi Devir Teslim ve Kurulum Raporudur** (`Devir #009`).
 > 2. Başka bir bilgisayardan devam ederken önce `git pull origin main`, `git status -s` ve `git log -8 --oneline` komutlarını çalıştır.
 > 3. Tüm dosya ve test yolları depo köküne görecelidir; hiçbir kod, test veya belgede makineye özel mutlak yol bulunmaz.
 
@@ -12,11 +12,11 @@
 
 | Alan | Değer |
 | :--- | :--- |
-| **Devir Numarası** | `#008` (**Devir #008 — TÜM FAZLAR (`Faz 0`..`Faz 7`) TAMAMLANDI & DOĞRULANDI**) |
-| **Son Güncelleme Tarihi (ISO-8601)** | `2026-12-08T18:47:00+03:00` |
+| **Devir Numarası** | `#009` (**Devir #009 — `Faz 0..7` + `Faz R1..R6` (18 KÖK NEDEN DÜZELTME & TAM ENTEGRASYON) TAMAMLANDI & DOĞRULANDI**) |
+| **Son Güncelleme Tarihi (ISO-8601)** | `2026-12-09T12:16:00+03:00` |
 | **Uzak Depo (`origin`)** | `https://github.com/Muhammed-KRM/OtoResim.git` (`main` branch) |
 | **İzole Portlar & Servisler** | PostgreSQL 16 (`127.0.0.1:5439`, konteyner `otoresim-dev-postgres`) \| FastAPI (`127.0.0.1:8010`) \| Vite Web (`127.0.0.1:5175`) \| Antigravity Proxy (`127.0.0.1:8045`) |
-| **Final Doğrulama Özeti** | `ruff: 0 hata` \| `pytest: 40/40 PASS` \| `npm run typecheck: 0 hata` \| `vitest: 56/56 PASS` \| `vite build: PASS` \| `playwright E2E: 2/2 PASS` \| `Canlı PostgreSQL 16 + Proxy: 200 OK` |
+| **Final Doğrulama Özeti** | `ruff: 0 hata` \| `pytest: 49/49 PASS` \| `npm run typecheck: 0 hata` \| `vitest: 73/73 PASS (13 dosya)` \| `vite build: PASS` \| `playwright E2E: 3/3 PASS` \| `PostgreSQL 16 Healthy` \| `Sabit yol taraması: 0 eşleşme` |
 
 ---
 
@@ -73,7 +73,7 @@ npx playwright test
 
 ---
 
-## 3. Faz 0–7 Tamamlanan Mimari ve Modül Haritası
+## 3. Faz 0–7 ve Faz R1–R6 Tamamlanan Mimari ve Modül Haritası
 
 | Faz | Devir | Çekirdek Çıktılar | Rapor |
 | :--- | :--- | :--- | :--- |
@@ -85,10 +85,11 @@ npx playwright test
 | **Faz 5** | `#006` | `design_theory.py` (`60-30-10`, HSL açıları, WCAG, 4 katmanlı SVG), `design_theory_router.py`, `vtracer.worker.ts`, `colorPaletteCommands.ts` (`DOMPurify` XSS kalkanı), `LogoStudioPanel` | [`faz5-raporu.md`](docs/test-raporlari/faz5-raporu.md) |
 | **Faz 6** | `#007` | `crop_stitch.py` (poz çıkarıcı, `1.6x` `outside_max_diff==0` dikiş, üst parmak maskesi), `character_router.py`, `CharacterModePanel` (*Eline Oturt* sihirbazı) | [`faz6-raporu.md`](docs/test-raporlari/faz6-raporu.md) |
 | **Faz 7** | `#008` | `apps/desktop/src-tauri/*` (Tauri 2 + `8010` Python sidecar), PWA (`manifest.webmanifest`, `sw.js`, `pwaRegister.ts`), `MobileResponsiveDrawer` (`<768px`), [`ZERO_HOSTING_TUNNEL.md`](docs/ZERO_HOSTING_TUNNEL.md), `playwright.config.ts` & `tests/e2e/studio.spec.ts` | [`faz7-raporu.md`](docs/test-raporlari/faz7-raporu.md) |
+| **Faz R1–R6** | `#009` | `HitTestEngine.ts` (ters Z-sıralı tuval seçimi, 8+1 tutamaç, Bezier bükme), 15 araç + `U` Boolean, `Delete`/Görsel Yükle/Temizle, `cutoutAndRasterize.ts` (`aiCutout.worker` `1536px`, `.oresim`, 6 format export), `fontCatalog.ts` (12 Türkçe nadir font), `Model Seçici` (`Carbon`), canlı `commands/audit`, canlı WS `request_snapshot -> VLM`, hibrit izole özne + `[Renk Eskiz]` (`useAi:true`) + `Q 1.6x` (`region-inpaint`), `Decompose` & `AI Relight` piksel düzeltmesi, Video Kapak dekupe, Logo gerçek `VTracer`, Karakter `pose-to-character` + `useAi:true` el kavrama dikişi | [`eksik-duzeltme-raporu.md`](docs/test-raporlari/eksik-duzeltme-raporu.md) |
 
 ---
 
 ## 4. Kullanıcı Tarafından Yapılacak Opsiyonel Adımlar
 
-1. **Gerçek Antigravity Proxy Anahtarı:** Canlı görsel/sohbet üretimi (`gemini-3.1-flash-image`, `gemini-3.8-flash-tiered`, `gemini-4-neon-medium`, `gemini-4-hydrogen-tiered-high`) test edilirken `.env` içine gerçek `ANTIGRAVITY_PROXY_KEY` girilmelidir (`localhost:8045` proxy erişilebilirliği doğrulandı; otomatik testlerin tamamı `MockTransport` ile çevrimdışı da çalışır).
+1. **Gerçek Antigravity Proxy Anahtarı:** Canlı görsel/sohbet üretimi (`gemini-nano-banana-3`, `gemini-3.8-flash-tiered`, `gemini-4-neon-medium`, `gemini-4-hydrogen-tiered-high`, isteğe bağlı `gemini-4-carbon`) test edilirken `.env` içine gerçek `ANTIGRAVITY_PROXY_KEY` girilmelidir (`localhost:8045` proxy erişilebilirliği doğrulandı; otomatik testlerin tamamı `MockTransport` ve deterministik yerel yedeklerle çevrimdışı da çalışır).
 2. **Tauri Masaüstü Paket Derlemesi:** Sisteminizde WebView2/GTK + Rust toolchain tam kuruluysa `apps/desktop/src-tauri` içinde `cargo build --release` veya `tauri build` ile `.exe`/`.msi`/`.dmg` kurulum dosyası üretilebilir.

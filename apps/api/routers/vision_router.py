@@ -7,12 +7,15 @@ import binascii
 import io
 from typing import TYPE_CHECKING, Any, Literal
 
+import cv2
+import httpx
 import numpy as np
 from api.config import get_settings
-from api.core.exceptions import ValidationError
+from api.core.exceptions import ProviderError, ValidationError
 from api.core.observability import get_correlation_id
 from api.db.log_repository import LogRepository
 from api.providers.antigravity_proxy import AntigravityProxyClient
+from api.vision.alpha_refine import decontaminate_and_refine_alpha
 from fastapi import APIRouter, Depends
 from PIL import Image, UnidentifiedImageError
 from pydantic import BaseModel, Field
@@ -52,6 +55,7 @@ class SketchToLayersRequest(BaseModel):
     sketchPngB64: str = Field(..., min_length=1)
     backgroundPngB64: str | None = None
     legend: list[dict[str, Any]] = Field(default_factory=list)
+    useAi: bool = True
 
 
 class SketchToLayersResponse(BaseModel):
@@ -100,6 +104,26 @@ class DecomposeResponse(BaseModel):
     correlationId: str
 
 
+class RegionInpaintRequest(BaseModel):
+    """Q bolge araci icin 1.6x baglamsal AI/deterministik inpaint istegi semasi."""
+
+    projectId: str = Field(..., min_length=1, max_length=128)
+    canvasPngB64: str = Field(..., min_length=1)
+    regionBox: list[int] = Field(..., min_length=4, max_length=4)
+    prompt: str = Field(..., min_length=1, max_length=1000)
+    featherPx: int = Field(default=12, ge=0, le=128)
+    useAi: bool = True
+
+
+class RegionInpaintResponse(BaseModel):
+    """1.6x baglamsal bolge inpaint yanit semasi."""
+
+    patchedCropPngB64: str
+    cropBox: list[int]
+    modelUsed: str
+    correlationId: str
+
+
 def _decode_b64_image(b64_str: str, *, mode: Literal["RGBA", "RGB"] = "RGBA") -> np.ndarray:
     """Base64/data-URI PNG verisini guvenli sekilde numpy goruntusune cozer."""
     raw = b64_str.strip()
@@ -138,6 +162,96 @@ def _encode_rgba_b64(rgba: np.ndarray) -> str:
     return base64.b64encode(buf.getvalue()).decode("ascii")
 
 
+def decode_image_bytes_to_rgba(image_bytes: bytes) -> np.ndarray | None:
+    """Ham gorsel baytlarini H x W x 4 uint8 RGBA dizisine cozer; gecersizse None doner."""
+    if not image_bytes:
+        return None
+    arr = np.frombuffer(image_bytes, dtype=np.uint8)
+    decoded = cv2.imdecode(arr, cv2.IMREAD_UNCHANGED)
+    if decoded is not None and decoded.ndim >= 2:
+        if decoded.ndim == 2:
+            rgba = cv2.cvtColor(decoded, cv2.COLOR_GRAY2RGBA)
+        elif decoded.shape[2] == 3:
+            rgba = cv2.cvtColor(decoded, cv2.COLOR_BGR2RGBA)
+        else:
+            rgba = cv2.cvtColor(decoded, cv2.COLOR_BGRA2RGBA)
+    else:
+        try:
+            with Image.open(io.BytesIO(image_bytes)) as img:
+                rgba = np.asarray(img.convert("RGBA"), dtype=np.uint8)
+        except (UnidentifiedImageError, OSError, ValueError):
+            return None
+
+    if rgba.ndim != 3 or rgba.shape[2] != 4 or rgba.shape[0] < 4 or rgba.shape[1] < 4:
+        return None
+    return rgba.astype(np.uint8, copy=False)
+
+
+def cutout_solid_backdrop_and_refine(
+    image_bytes: bytes,
+    *,
+    crop_to_alpha: bool = False,
+) -> np.ndarray | None:
+    """Duz arka planli AI gorselini kenar-baglantili temizler ve alpha_refine uygular."""
+    rgba = decode_image_bytes_to_rgba(image_bytes)
+    if rgba is None:
+        return None
+
+    img_h, img_w = rgba.shape[:2]
+    alpha = rgba[:, :, 3]
+    has_existing_alpha = bool(np.any(alpha == 0) and np.any(alpha > 0))
+
+    if has_existing_alpha:
+        refined = decontaminate_and_refine_alpha(rgba, edge_radius=2)
+    else:
+        rgb_f = rgba[:, :, :3].astype(np.float32)
+        border_pixels = np.concatenate(
+            [rgb_f[0, :, :], rgb_f[-1, :, :], rgb_f[:, 0, :], rgb_f[:, -1, :]],
+            axis=0,
+        )
+        bg_median = np.median(border_pixels, axis=0)
+        dist = np.linalg.norm(rgb_f - bg_median, axis=2)
+
+        bg_cand = (dist <= 32.0).astype(np.uint8)
+        num_labels, labels_map, stats, _ = cv2.connectedComponentsWithStats(bg_cand, connectivity=8)
+        outer_bg = np.zeros((img_h, img_w), dtype=bool)
+        for comp_id in range(1, num_labels):
+            bx = int(stats[comp_id, cv2.CC_STAT_LEFT])
+            by = int(stats[comp_id, cv2.CC_STAT_TOP])
+            bw = int(stats[comp_id, cv2.CC_STAT_WIDTH])
+            bh = int(stats[comp_id, cv2.CC_STAT_HEIGHT])
+            if bx == 0 or by == 0 or (bx + bw) >= img_w or (by + bh) >= img_h:
+                outer_bg |= labels_map == comp_id
+
+        if not np.any(~outer_bg):
+            outer_bg = dist <= 24.0
+
+        fg_mask = ~outer_bg
+        new_alpha = np.where(fg_mask, np.uint8(255), np.uint8(0))
+        border_ring = (
+            cv2.dilate(outer_bg.astype(np.uint8), np.ones((3, 3), dtype=np.uint8), iterations=1) > 0
+        ) & fg_mask
+        if np.any(border_ring):
+            soft = np.clip((dist[border_ring] - 20.0) / 22.0, 0.15, 0.96)
+            new_alpha[border_ring] = np.round(soft * 255.0).astype(np.uint8)
+
+        work_rgba = rgba.copy()
+        work_rgba[:, :, 3] = new_alpha
+        work_rgba[new_alpha == 0, :3] = 0
+        refined = decontaminate_and_refine_alpha(work_rgba, edge_radius=2)
+
+    refined[refined[:, :, 3] == 0, :3] = 0
+    if crop_to_alpha and np.any(refined[:, :, 3] > 0):
+        ys, xs = np.nonzero(refined[:, :, 3] > 0)
+        x1 = max(0, int(xs.min()) - 2)
+        y1 = max(0, int(ys.min()) - 2)
+        x2 = min(img_w, int(xs.max()) + 3)
+        y2 = min(img_h, int(ys.max()) + 3)
+        if x2 > x1 and y2 > y1:
+            refined = refined[y1:y2, x1:x2].copy()
+    return refined
+
+
 def _hex_to_rgb(color_hex: str) -> tuple[int, int, int]:
     cleaned = color_hex.strip().lstrip("#")
     if len(cleaned) != 6:
@@ -167,11 +281,62 @@ def _median_rim_hex(
     return f"#{r:02X}{g:02X}{b:02X}"
 
 
+def _build_legend_prompt_lookup(
+    legend: list[dict[str, Any]],
+) -> tuple[dict[str, str], dict[str, str]]:
+    by_hex: dict[str, str] = {}
+    by_label: dict[str, str] = {}
+    for item in legend:
+        if not isinstance(item, dict):
+            continue
+        prompt_val = str(item.get("prompt") or "").strip()
+        if not prompt_val:
+            continue
+        color_hex = str(item.get("colorHex") or item.get("color_hex") or "").strip().upper()
+        label_val = str(item.get("label") or "").strip().lower()
+        if color_hex:
+            by_hex[color_hex] = prompt_val
+        if label_val:
+            by_label[label_val] = prompt_val
+    return by_hex, by_label
+
+
+def _build_deterministic_sketch_region_rgba(
+    sketch_rgba: np.ndarray,
+    region: dict[str, Any],
+    bx: int,
+    by: int,
+    bw: int,
+    bh: int,
+    color_hex: str,
+) -> np.ndarray:
+    img_h, img_w = sketch_rgba.shape[:2]
+    mask = region.get("mask")
+    layer_rgba = np.zeros((bh, bw, 4), dtype=np.uint8)
+    if isinstance(mask, np.ndarray) and mask.shape[:2] == (img_h, img_w):
+        sub_mask = mask[by : by + bh, bx : bx + bw] > 0
+        src_crop = sketch_rgba[by : by + bh, bx : bx + bw]
+        has_src_alpha = src_crop[sub_mask, 3] > 0
+        layer_rgba[sub_mask, :3] = src_crop[sub_mask, :3]
+        if not np.all(has_src_alpha):
+            r, g, b = _hex_to_rgb(color_hex)
+            fill_mask = sub_mask & (src_crop[:, :, 3] == 0)
+            layer_rgba[fill_mask, :3] = [r, g, b]
+        layer_rgba[sub_mask, 3] = np.where(has_src_alpha, src_crop[sub_mask, 3], 255).astype(
+            np.uint8
+        )
+    else:
+        r, g, b = _hex_to_rgb(color_hex)
+        layer_rgba[:, :] = [r, g, b, 255]
+    return layer_rgba
+
+
 @router.post("/sketch-to-layers", response_model=SketchToLayersResponse)
 async def sketch_to_layers(
     payload: SketchToLayersRequest,
+    proxy_client: AntigravityProxyClient = Depends(get_proxy_client),
 ) -> SketchToLayersResponse:
-    """Renkli eskiz cizgilerini ayristirip katman listesi ve isik acisini dondurur."""
+    """Renkli eskiz cizgilerini ayristirip AI veya deterministik katman listesi dondurur."""
     from api.vision.color_sketch_parser import parse_sketch_and_lighting
     from api.vision.deterministic_relight import apply_deterministic_relight
 
@@ -185,6 +350,7 @@ async def sketch_to_layers(
     parsed = parse_sketch_and_lighting(sketch_rgba, payload.legend)
     objects = parsed.get("objects", [])
     light_angle_deg = parsed.get("light_angle_deg")
+    prompt_by_hex, prompt_by_label = _build_legend_prompt_lookup(payload.legend)
 
     layers: list[dict[str, Any]] = []
     img_h, img_w = sketch_rgba.shape[:2]
@@ -194,24 +360,42 @@ async def sketch_to_layers(
         if bw <= 0 or bh <= 0:
             continue
 
-        mask = region.get("mask")
         color_hex = str(region.get("color_hex") or "#FFFFFF")
-        layer_rgba = np.zeros((bh, bw, 4), dtype=np.uint8)
-        if isinstance(mask, np.ndarray) and mask.shape[:2] == (img_h, img_w):
-            sub_mask = mask[by : by + bh, bx : bx + bw] > 0
-            src_crop = sketch_rgba[by : by + bh, bx : bx + bw]
-            has_src_alpha = src_crop[sub_mask, 3] > 0
-            layer_rgba[sub_mask, :3] = src_crop[sub_mask, :3]
-            if not np.all(has_src_alpha):
-                r, g, b = _hex_to_rgb(color_hex)
-                fill_mask = sub_mask & (src_crop[:, :, 3] == 0)
-                layer_rgba[fill_mask, :3] = [r, g, b]
-            layer_rgba[sub_mask, 3] = np.where(has_src_alpha, src_crop[sub_mask, 3], 255).astype(
-                np.uint8
+        label_str = str(region.get("label") or "").strip()
+        semantic_prompt = (
+            str(region.get("prompt") or "").strip()
+            or prompt_by_hex.get(color_hex.upper(), "")
+            or prompt_by_label.get(label_str.lower(), "")
+            or label_str
+        )
+
+        layer_rgba: np.ndarray | None = None
+        model_used = "deterministic-mask"
+
+        if payload.useAi and proxy_client is not None and semantic_prompt:
+            gen_prompt = (
+                f"Isolated {semantic_prompt} object illustration ONLY, STRICTLY NO TEXT, "
+                "NO LETTERS, NO BACKGROUND SCENE, centered on flat solid #0F172A backdrop, "
+                f"color palette inspired by {color_hex}, clean studio silhouette."
             )
-        else:
-            r, g, b = _hex_to_rgb(color_hex)
-            layer_rgba[:, :] = [r, g, b, 255]
+            try:
+                ai_res = await proxy_client.generate_image(gen_prompt)
+                refined = cutout_solid_backdrop_and_refine(ai_res.image_bytes, crop_to_alpha=True)
+                if refined is not None:
+                    interp = (
+                        cv2.INTER_AREA
+                        if refined.shape[0] > bh or refined.shape[1] > bw
+                        else cv2.INTER_LINEAR
+                    )
+                    layer_rgba = cv2.resize(refined, (bw, bh), interpolation=interp)
+                    model_used = ai_res.model_name or "gemini-nano-banana-3"
+            except (ProviderError, httpx.HTTPError, ValueError, OSError):
+                layer_rgba = None
+
+        if layer_rgba is None:
+            layer_rgba = _build_deterministic_sketch_region_rgba(
+                sketch_rgba, region, bx, by, bw, bh, color_hex
+            )
 
         if background_rgb is not None:
             relighted = apply_deterministic_relight(
@@ -226,11 +410,12 @@ async def sketch_to_layers(
             {
                 "id": f"sketch_layer_{idx + 1}",
                 "type": str(region.get("semantic_role") or "object"),
-                "label": str(region.get("label") or f"object_{idx + 1}"),
+                "label": label_str or f"object_{idx + 1}",
                 "colorHex": color_hex,
                 "bbox": [bx, by, bw, bh],
                 "areaPx": int(region.get("area_px") or (bw * bh)),
                 "rgbaB64": _encode_rgba_b64(layer_rgba),
+                "modelUsed": model_used,
             }
         )
 
@@ -311,5 +496,105 @@ async def decompose_image_endpoint(
     return DecomposeResponse(
         layers=result["layers"],
         backgroundPngB64=result["background_rgba_b64"],
+        correlationId=get_correlation_id(),
+    )
+
+
+def _deterministic_region_inpaint_crop(
+    crop_rgba: np.ndarray,
+    local_box: tuple[int, int, int, int],
+) -> np.ndarray:
+    """Proxy olmadiginda veya hata verdiginde 1.6x crop icinde deterministik inpaint uygular."""
+    ch, cw = crop_rgba.shape[:2]
+    lx, ly, lw, lh = local_box
+    x1 = max(0, min(cw, lx))
+    y1 = max(0, min(ch, ly))
+    x2 = max(x1, min(cw, lx + lw))
+    y2 = max(y1, min(ch, ly + lh))
+
+    out = crop_rgba.copy()
+    if x2 > x1 and y2 > y1:
+        inpaint_mask = np.zeros((ch, cw), dtype=np.uint8)
+        inpaint_mask[y1:y2, x1:x2] = 255
+        bgr = cv2.cvtColor(crop_rgba[:, :, :3], cv2.COLOR_RGB2BGR)
+        inpainted_bgr = cv2.inpaint(bgr, inpaint_mask, inpaintRadius=3, flags=cv2.INPAINT_TELEA)
+        out[:, :, :3] = cv2.cvtColor(inpainted_bgr, cv2.COLOR_BGR2RGB)
+    return out
+
+
+@router.post("/region-inpaint", response_model=RegionInpaintResponse)
+async def region_inpaint_endpoint(
+    payload: RegionInpaintRequest,
+    proxy_client: AntigravityProxyClient = Depends(get_proxy_client),
+) -> RegionInpaintResponse:
+    """Q bolgesi icin 1.6x baglamsal kirpim, AI/deterministik inpaint ve Gauss feather uygular."""
+    from api.vision.crop_stitch import _build_inner_core_feather_mask, compute_context_crop_box
+
+    rx, ry, rw, rh = (int(v) for v in payload.regionBox)
+    if rw <= 0 or rh <= 0:
+        raise ValidationError("regionBox genislik ve yuksekligi sifirdan buyuk olmalidir.")
+
+    canvas_rgba = _decode_b64_image(payload.canvasPngB64, mode="RGBA")
+    canvas_h, canvas_w = canvas_rgba.shape[:2]
+
+    try:
+        cx, cy, cw, ch = compute_context_crop_box(
+            (rx, ry, rw, rh),
+            canvas_width=canvas_w,
+            canvas_height=canvas_h,
+            scale=1.6,
+        )
+    except ValueError as exc:
+        raise ValidationError(str(exc)) from exc
+
+    crop_rgba = canvas_rgba[cy : cy + ch, cx : cx + cw].copy()
+    patched_crop: np.ndarray | None = None
+    model_used = "deterministic-region-inpaint"
+
+    if payload.useAi and proxy_client is not None:
+        buf = io.BytesIO()
+        Image.fromarray(crop_rgba, mode="RGBA").save(buf, format="PNG")
+        crop_png_bytes = buf.getvalue()
+        local_box_str = f"({max(0, rx - cx)}, {max(0, ry - cy)}, {rw}, {rh})"
+        inpaint_prompt = (
+            "Seamlessly edit and inpaint ONLY the target region around "
+            f"{local_box_str} inside this 1.6x context crop, preserving outer borders, "
+            f"lighting, and surrounding textures. Instruction: {payload.prompt.strip()}."
+        )
+        try:
+            ai_res = await proxy_client.generate_image(
+                inpaint_prompt,
+                input_images=[(crop_png_bytes, "image/png")],
+            )
+            decoded = decode_image_bytes_to_rgba(ai_res.image_bytes)
+            if decoded is not None:
+                if decoded.shape[:2] != (ch, cw):
+                    interp = (
+                        cv2.INTER_AREA
+                        if decoded.shape[0] > ch or decoded.shape[1] > cw
+                        else cv2.INTER_LINEAR
+                    )
+                    decoded = cv2.resize(decoded, (cw, ch), interpolation=interp)
+                patched_crop = decoded
+                model_used = ai_res.model_name or "gemini-nano-banana-3"
+        except (ProviderError, httpx.HTTPError, ValueError, OSError):
+            patched_crop = None
+
+    if patched_crop is None:
+        patched_crop = _deterministic_region_inpaint_crop(crop_rgba, (rx - cx, ry - cy, rw, rh))
+
+    feather_mask = _build_inner_core_feather_mask(ch, cw, feather_px=payload.featherPx)
+    patched_crop = patched_crop.copy()
+    patched_crop[:, :, 3] = np.clip(
+        np.round(patched_crop[:, :, 3].astype(np.float32) * feather_mask),
+        0,
+        255,
+    ).astype(np.uint8)
+    patched_crop[patched_crop[:, :, 3] == 0, :3] = 0
+
+    return RegionInpaintResponse(
+        patchedCropPngB64=_encode_rgba_b64(patched_crop),
+        cropBox=[int(cx), int(cy), int(cw), int(ch)],
+        modelUsed=model_used,
         correlationId=get_correlation_id(),
     )

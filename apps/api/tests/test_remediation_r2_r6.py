@@ -1,0 +1,457 @@
+"""OtoResim R2-R6 backend iyilestirme testleri (Gap 11, 12, 13, 18)."""
+
+from __future__ import annotations
+
+import base64
+import io
+import json
+from typing import Any
+
+import cv2
+import httpx
+import numpy as np
+import pytest
+from api.agent.orchestrator import DesignDirectorOrchestrator
+from api.db.log_repository import LogRepository
+from api.main import create_app
+from api.providers.antigravity_proxy import AntigravityProxyClient
+from api.routers.character_router import get_log_repository as get_char_log_repo
+from api.routers.character_router import get_proxy_client as get_char_proxy
+from api.routers.vision_router import get_log_repository as get_vision_log_repo
+from api.routers.vision_router import get_proxy_client as get_vision_proxy
+from httpx import ASGITransport, AsyncClient
+from PIL import Image
+
+
+def _encode_png_b64(arr: np.ndarray) -> str:
+    mode = "RGBA" if arr.shape[2] == 4 else "RGB"
+    buf = io.BytesIO()
+    Image.fromarray(arr, mode=mode).save(buf, format="PNG")
+    return base64.b64encode(buf.getvalue()).decode("ascii")
+
+
+def _decode_b64_rgba(b64_str: str) -> np.ndarray:
+    raw = base64.b64decode(b64_str)
+    with Image.open(io.BytesIO(raw)) as img:
+        return np.asarray(img.convert("RGBA"), dtype=np.uint8)
+
+
+def _make_subject_on_solid_backdrop(
+    size: int = 128,
+    bg_rgb: tuple[int, int, int] = (15, 23, 42),
+    fg_rgb: tuple[int, int, int] = (232, 178, 4),
+) -> str:
+    img = np.full((size, size, 3), bg_rgb, dtype=np.uint8)
+    cv2.circle(img, (size // 2, size // 2), size // 4, fg_rgb, thickness=-1)
+    return _encode_png_b64(img)
+
+
+def _build_test_app(
+    db_session_factory: Any,
+    proxy_client: AntigravityProxyClient,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    app = create_app()
+    log_repo = LogRepository(session_factory=db_session_factory)
+    app.dependency_overrides[get_vision_log_repo] = lambda: log_repo
+    app.dependency_overrides[get_vision_proxy] = lambda: proxy_client
+    app.dependency_overrides[get_char_log_repo] = lambda: log_repo
+    app.dependency_overrides[get_char_proxy] = lambda: proxy_client
+    monkeypatch.setattr("api.core.observability.LogRepository", lambda: log_repo)
+    return app, log_repo
+
+
+@pytest.mark.asyncio
+async def test_r2_orchestrator_clear_canvas_deletes_all_layers(
+    db_session_factory: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    log_repo = LogRepository(session_factory=db_session_factory)
+    monkeypatch.setattr("api.core.observability.LogRepository", lambda: log_repo)
+    proxy = AntigravityProxyClient(
+        transport=httpx.MockTransport(lambda _req: httpx.Response(500)),
+        log_repo=log_repo,
+    )
+    orchestrator = DesignDirectorOrchestrator(proxy_client=proxy, log_repo=log_repo)
+
+    scene = {
+        "id": "proj-clear",
+        "width": 1280,
+        "height": 720,
+        "layers": [
+            {"id": "bg-1", "name": "Arka Plan", "type": "shape"},
+            {"id": "subj-1", "name": "Maskot", "type": "raster"},
+            {"id": "txt-1", "name": "Baslik", "type": "text"},
+        ],
+    }
+
+    for prompt in ("tuvali temizle", "her seyi sil", "sahneyi sifirla"):
+        res = await orchestrator.run_turn(
+            project_id="proj-clear",
+            message=prompt,
+            scene_json=scene,
+        )
+        patch = res["ghostPatch"]
+        assert patch is not None
+        assert [c["commandId"] for c in patch["commands"]] == [
+            "layer.delete",
+            "layer.delete",
+            "layer.delete",
+        ]
+        assert [c["params"]["layerId"] for c in patch["commands"]] == [
+            "bg-1",
+            "subj-1",
+            "txt-1",
+        ]
+
+    empty_res = await orchestrator.run_turn(
+        project_id="proj-clear",
+        message="tuvali temizle",
+        scene_json={"id": "proj-clear", "layers": []},
+    )
+    assert empty_res["ghostPatch"] is None
+
+
+@pytest.mark.asyncio
+async def test_r2_hybrid_orchestrator_isolated_subject_and_native_layers(
+    db_session_factory: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured_image_prompts: list[str] = []
+    subject_b64 = _make_subject_on_solid_backdrop(128, (15, 23, 42), (46, 204, 113))
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        body = json.loads(request.content.decode("utf-8"))
+        if ":generateContent" in url:
+            parts = body["contents"][0]["parts"]
+            captured_image_prompts.append(str(parts[-1]["text"]))
+            return httpx.Response(
+                200,
+                json={
+                    "candidates": [
+                        {
+                            "content": {
+                                "parts": [
+                                    {"inlineData": {"mimeType": "image/png", "data": subject_b64}}
+                                ]
+                            }
+                        }
+                    ]
+                },
+            )
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "message": {
+                            "role": "assistant",
+                            "content": '{"intent": "edit", "complexity": "routine"}',
+                        }
+                    }
+                ]
+            },
+        )
+
+    log_repo = LogRepository(session_factory=db_session_factory)
+    monkeypatch.setattr("api.core.observability.LogRepository", lambda: log_repo)
+    proxy = AntigravityProxyClient(
+        transport=httpx.MockTransport(handler),
+        log_repo=log_repo,
+    )
+    orchestrator = DesignDirectorOrchestrator(proxy_client=proxy, log_repo=log_repo)
+
+    res = await orchestrator.run_turn(
+        project_id="proj-hybrid-1",
+        message="Bu tarifi şimdi tuvale çiz",
+        history=[
+            {
+                "role": "user",
+                "content": "bu Masabaşı adında kutu oyunu kulübü #E8B204 bukalemun maskot logo",
+            }
+        ],
+        scene_json={"mode": "logo", "width": 1920, "height": 1080, "layers": []},
+    )
+
+    assert len(captured_image_prompts) == 1
+    assert "STRICTLY NO TEXT, NO LETTERS, NO BORDER FRAME" in captured_image_prompts[0]
+    assert "#0F172A" in captured_image_prompts[0]
+
+    patch = res["ghostPatch"]
+    assert patch is not None
+    cmds = patch["commands"]
+
+    assert cmds[0]["commandId"] == "layer.create"
+    assert cmds[0]["params"]["semanticRole"] == "background"
+    assert cmds[0]["params"]["type"] == "shape"
+
+    assert cmds[1]["commandId"] == "layer.create"
+    assert cmds[1]["params"]["semanticRole"] == "outer_frame"
+    assert cmds[1]["params"]["type"] == "shape"
+    assert cmds[1]["params"]["data"]["shapeKind"] == "hexagon"
+
+    assert cmds[2]["commandId"] == "layer.create"
+    assert cmds[2]["params"]["semanticRole"] == "subject"
+    assert cmds[2]["params"]["type"] == "raster"
+    decoded_subj = _decode_b64_rgba(cmds[2]["params"]["data"]["imageB64"])
+    assert int(decoded_subj[0, 0, 3]) == 0
+    assert int(decoded_subj[decoded_subj.shape[0] // 2, decoded_subj.shape[1] // 2, 3]) == 255
+
+    assert cmds[3]["commandId"] == "text.create"
+    assert cmds[3]["params"]["color"] == "#E8B204"
+    assert cmds[3]["params"]["fontFamily"] == "Cinzel Decorative"
+
+    assert cmds[4]["commandId"] == "text.warp_edge"
+    assert cmds[4]["params"]["layerId"] == cmds[3]["params"]["layerId"]
+
+
+@pytest.mark.asyncio
+async def test_r3_sketch_to_layers_generative_ai_and_fallback(
+    db_session_factory: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen_prompts: list[str] = []
+    plant_b64 = _make_subject_on_solid_backdrop(96, (15, 23, 42), (34, 197, 94))
+    rock_b64 = _make_subject_on_solid_backdrop(96, (15, 23, 42), (148, 163, 184))
+
+    def ok_handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        prompt_text = str(body["contents"][0]["parts"][-1]["text"])
+        seen_prompts.append(prompt_text)
+        chosen = plant_b64 if "Bitkiler" in prompt_text else rock_b64
+        return httpx.Response(
+            200,
+            json={
+                "candidates": [
+                    {
+                        "content": {
+                            "parts": [{"inlineData": {"mimeType": "image/png", "data": chosen}}]
+                        }
+                    }
+                ]
+            },
+        )
+
+    proxy_ok = AntigravityProxyClient(transport=httpx.MockTransport(ok_handler))
+    app, _ = _build_test_app(db_session_factory, proxy_ok, monkeypatch)
+
+    sketch = np.zeros((160, 160, 4), dtype=np.uint8)
+    cv2.rectangle(sketch, (16, 20), (64, 70), (255, 0, 0, 255), thickness=-1)
+    cv2.rectangle(sketch, (90, 80), (140, 130), (0, 200, 83, 255), thickness=-1)
+    cv2.arrowedLine(sketch, (20, 130), (80, 145), (0, 102, 255, 255), thickness=4, tipLength=0.25)
+    bg_rgb = np.full((160, 160, 3), [240, 185, 115], dtype=np.uint8)
+
+    legend = [
+        {"colorHex": "#FF0000", "label": "Bitkiler", "semanticRole": "object"},
+        {"colorHex": "#00C853", "label": "Taslar", "semanticRole": "object"},
+        {"colorHex": "#0066FF", "label": "isik", "semanticRole": "light_direction"},
+    ]
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        resp_ai = await client.post(
+            "/api/vision/sketch-to-layers",
+            json={
+                "projectId": "proj-sketch-ai",
+                "sketchPngB64": _encode_png_b64(sketch),
+                "backgroundPngB64": _encode_png_b64(bg_rgb),
+                "legend": legend,
+                "useAi": True,
+            },
+        )
+        assert resp_ai.status_code == 200
+        data_ai = resp_ai.json()
+        assert len(seen_prompts) == 2
+        assert len(data_ai["layers"]) == 2
+        for lyr in data_ai["layers"]:
+            assert lyr["modelUsed"] == "gemini-nano-banana-3"
+            bx, by, bw, bh = lyr["bbox"]
+            decoded = _decode_b64_rgba(lyr["rgbaB64"])
+            assert decoded.shape == (bh, bw, 4)
+            assert int(decoded[0, 0, 3]) == 0
+            assert int(decoded[bh // 2, bw // 2, 3]) > 200
+
+        # useAi=False -> deterministik maske geri dususu
+        seen_prompts.clear()
+        resp_det = await client.post(
+            "/api/vision/sketch-to-layers",
+            json={
+                "projectId": "proj-sketch-det",
+                "sketchPngB64": _encode_png_b64(sketch),
+                "legend": legend,
+                "useAi": False,
+            },
+        )
+        assert resp_det.status_code == 200
+        assert len(seen_prompts) == 0
+        assert all(lyr["modelUsed"] == "deterministic-mask" for lyr in resp_det.json()["layers"])
+
+
+@pytest.mark.asyncio
+async def test_r3_region_inpaint_1_6x_feathered_ai_and_fallback(
+    db_session_factory: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ai_crop = np.full((64, 64, 4), [90, 195, 250, 255], dtype=np.uint8)
+    ai_crop_b64 = _encode_png_b64(ai_crop)
+
+    def ok_handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "candidates": [
+                    {
+                        "content": {
+                            "parts": [
+                                {"inlineData": {"mimeType": "image/png", "data": ai_crop_b64}}
+                            ]
+                        }
+                    }
+                ]
+            },
+        )
+
+    proxy_ok = AntigravityProxyClient(transport=httpx.MockTransport(ok_handler))
+    app, _ = _build_test_app(db_session_factory, proxy_ok, monkeypatch)
+
+    canvas = np.full((256, 256, 4), [30, 40, 60, 255], dtype=np.uint8)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        resp = await client.post(
+            "/api/vision/region-inpaint",
+            json={
+                "projectId": "proj-inpaint",
+                "canvasPngB64": _encode_png_b64(canvas),
+                "regionBox": [96, 96, 40, 40],
+                "prompt": "Parlayan kristal ekle",
+                "featherPx": 12,
+                "useAi": True,
+            },
+        )
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["cropBox"] == [84, 84, 64, 64]
+        assert body["modelUsed"] == "gemini-nano-banana-3"
+        assert body["correlationId"]
+
+        patched = _decode_b64_rgba(body["patchedCropPngB64"])
+        assert patched.shape == (64, 64, 4)
+        # Gauss feather sinir kontrolu: en dis kenar 0, ic cekirdek 255, ara bant yumusak
+        assert int(patched[0, 32, 3]) == 0
+        assert int(patched[63, 32, 3]) == 0
+        assert int(patched[32, 0, 3]) == 0
+        assert 0 < int(patched[6, 32, 3]) < 255
+        assert int(patched[32, 32, 3]) == 255
+
+        # useAi=False fallback
+        resp_det = await client.post(
+            "/api/vision/region-inpaint",
+            json={
+                "projectId": "proj-inpaint",
+                "canvasPngB64": _encode_png_b64(canvas),
+                "regionBox": [96, 96, 40, 40],
+                "prompt": "Temizle",
+                "featherPx": 12,
+                "useAi": False,
+            },
+        )
+        assert resp_det.status_code == 200
+        assert resp_det.json()["modelUsed"] == "deterministic-region-inpaint"
+
+        # Gecersiz regionBox -> 400
+        bad_resp = await client.post(
+            "/api/vision/region-inpaint",
+            json={
+                "projectId": "proj-inpaint",
+                "canvasPngB64": _encode_png_b64(canvas),
+                "regionBox": [10, 10, 0, 20],
+                "prompt": "Test",
+            },
+        )
+        assert bad_resp.status_code == 400
+        assert bad_resp.json()["error"] == "VALIDATION_ERROR"
+
+
+@pytest.mark.asyncio
+async def test_r6_pose_to_character_and_prop_endpoint(
+    db_session_factory: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    char_b64 = _make_subject_on_solid_backdrop(160, (15, 23, 42), (96, 165, 250))
+    prop_b64 = _make_subject_on_solid_backdrop(160, (15, 23, 42), (245, 158, 11))
+    seen_prompts: list[str] = []
+
+    def ok_handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        prompt_text = str(body["contents"][0]["parts"][-1]["text"])
+        seen_prompts.append(prompt_text)
+        chosen = prop_b64 if "prop/accessory" in prompt_text else char_b64
+        return httpx.Response(
+            200,
+            json={
+                "candidates": [
+                    {
+                        "content": {
+                            "parts": [{"inlineData": {"mimeType": "image/png", "data": chosen}}]
+                        }
+                    }
+                ]
+            },
+        )
+
+    proxy_ok = AntigravityProxyClient(transport=httpx.MockTransport(ok_handler))
+    app, _ = _build_test_app(db_session_factory, proxy_ok, monkeypatch)
+
+    sketch = np.zeros((160, 160, 4), dtype=np.uint8)
+    cv2.line(sketch, (20, 30), (80, 60), (255, 0, 0, 255), thickness=5)
+    cv2.line(sketch, (130, 30), (100, 90), (0, 200, 83, 255), thickness=5)
+    cv2.arrowedLine(sketch, (70, 120), (120, 70), (0, 102, 255, 255), thickness=4, tipLength=0.25)
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        resp = await client.post(
+            "/api/vision/pose-to-character",
+            json={
+                "projectId": "proj-char-r6",
+                "sketchPngB64": _encode_png_b64(sketch),
+                "characterPrompt": "Siber sovalyenin tam vucut cizimi",
+                "propPrompt": "Mavi enerji kilici",
+                "useAi": True,
+            },
+        )
+        assert resp.status_code == 200
+        body = resp.json()
+        assert len(seen_prompts) == 2
+        assert body["modelUsed"] == "gemini-nano-banana-3"
+        assert "right_arm" in body["poseDescription"]
+        assert body["rightArmAngleDeg"] is not None
+        assert body["leftArmAngleDeg"] is not None
+        assert body["propAngleDeg"] is not None
+        assert body["correlationId"]
+
+        char_rgba = _decode_b64_rgba(body["characterPngB64"])
+        prop_rgba = _decode_b64_rgba(body["propPngB64"])
+        assert char_rgba.shape == (160, 160, 4)
+        assert prop_rgba.shape == (160, 160, 4)
+        assert int(char_rgba[0, 0, 3]) == 0
+        assert int(char_rgba[80, 80, 3]) == 255
+        assert int(prop_rgba[0, 0, 3]) == 0
+        assert int(prop_rgba[80, 80, 3]) == 255
+
+        # propPrompt yokken propPngB64 None donmeli
+        seen_prompts.clear()
+        resp_no_prop = await client.post(
+            "/api/vision/pose-to-character",
+            json={
+                "projectId": "proj-char-r6",
+                "sketchPngB64": _encode_png_b64(sketch),
+                "characterPrompt": "Zirhli muhafiz",
+                "useAi": False,
+            },
+        )
+        assert resp_no_prop.status_code == 200
+        no_prop_body = resp_no_prop.json()
+        assert len(seen_prompts) == 0
+        assert no_prop_body["propPngB64"] is None
+        assert no_prop_body["modelUsed"] == "deterministic-pose-character"
+        det_char = _decode_b64_rgba(no_prop_body["characterPngB64"])
+        assert det_char.shape == (160, 160, 4)
+        assert int(det_char[:, :, 3].max()) == 255

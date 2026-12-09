@@ -291,6 +291,90 @@ test.describe('T32: Masaüstü 4 Modlu Stüdyo E2E Akışı', () => {
 
     expect(pageErrors).toEqual([]);
   });
+
+  test('Faz R1–R6: 15 araç şeridi, Delete/Temizle, Renk Eskiz, Model Seçici ve canlı audit logu', async ({
+    page,
+  }) => {
+    const pageErrors: Error[] = [];
+    const auditRequests: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err));
+    page.on('request', (req) => {
+      if (req.url().includes('/commands/audit')) {
+        auditRequests.push(req.url());
+      }
+    });
+
+    await installStudioApiMocks(page);
+    await page.goto('/');
+
+    // 13 Photoshop aracı + El + Yakınlaştır = 15 araç düğmesi görünür olmalı
+    const toolStrip = page.getByLabel('Araç Şeridi', { exact: true });
+    await expect(toolStrip.locator('button.tool-btn')).toHaveCount(15);
+
+    // U (Şekil) seçildiğinde 4 Boolean işlem düğmesi görünür olmalı
+    await toolStrip.getByRole('button', { name: 'Şekil (U)', exact: true }).click();
+    await expect(toolStrip.getByRole('button', { name: 'Birleştir (Unite)' })).toBeVisible();
+
+    // Sol panel [Renk Eskiz] sekmesi ve semantik renk anlamları
+    const directorPanel = page.getByLabel('AI Yönetmen Paneli');
+    await directorPanel.getByRole('tab', { name: 'Renk Eskiz' }).click();
+    const sketchPanel = directorPanel.getByLabel('Renk Eskiz Paneli');
+    await expect(sketchPanel).toBeVisible();
+    await expect(sketchPanel.getByLabel('Kırmızı anlamı')).toHaveValue('Bitkiler');
+    await expect(sketchPanel.getByRole('button', { name: 'Katmanları Üret' })).toBeVisible();
+    await directorPanel.getByRole('tab', { name: 'AI Yönetmen' }).click();
+
+    // Üst çubuk Dışa Aktar (6 format) ve Modeller (Carbon seçeneği) menüleri
+    await page.getByRole('button', { name: /Dışa Aktar/ }).click();
+    const exportMenu = page.getByRole('menu', { name: 'Dışa Aktar Seçenekleri' });
+    await expect(exportMenu).toBeVisible();
+    await expect(exportMenu.getByRole('menuitem')).toHaveCount(6);
+
+    await page.getByRole('button', { name: /Modeller/ }).click();
+    const modelDialog = page.getByRole('dialog', { name: 'Model Seçici' });
+    await expect(modelDialog).toBeVisible();
+    await expect(modelDialog.getByLabel('fast modeli')).toContainText('gemini-4-carbon');
+    await page.getByRole('button', { name: /Modeller/ }).click();
+
+    // Projeyi Kaydet (proj-e2e-1) -> Katman ekle -> Delete ile sil -> canlı audit log isteği doğrula
+    await page.getByRole('button', { name: 'Kaydet', exact: true }).click();
+    const layersPanel = page.getByLabel('Katmanlar Paneli');
+    await layersPanel
+      .getByRole('group', { name: 'Hızlı Katman Ekle' })
+      .getByRole('button', { name: 'Şekil', exact: true })
+      .click();
+    await expect(layersPanel.getByText('Katmanlar (1)')).toBeVisible();
+
+    await page.keyboard.press('Delete');
+    await expect(layersPanel.getByText('Katmanlar (0)')).toBeVisible();
+    await expect.poll(() => auditRequests.length).toBeGreaterThanOrEqual(1);
+
+    // Mod panellerindeki R4/R5/R6 kontrolleri
+    const modeNav = page.getByLabel('Çalışma Modları');
+    await modeNav.getByRole('button', { name: 'Video Kapak', exact: true }).click();
+    await expect(
+      page.getByLabel('Video Kapak Stüdyosu').getByRole('button', {
+        name: 'Kişi Fotoğrafı Yükle & Kes',
+      }),
+    ).toBeVisible();
+
+    await modeNav.getByRole('button', { name: 'Logo Studyosu', exact: true }).click();
+    await expect(
+      page.getByLabel('Logo Tasarım Stüdyosu').getByRole('button', {
+        name: 'Logo Oluştur',
+        exact: true,
+      }),
+    ).toBeVisible();
+
+    await modeNav.getByRole('button', { name: 'Karakter', exact: true }).click();
+    await expect(
+      page.getByLabel('Karakter Tasarım Stüdyosu').getByRole('button', {
+        name: 'Pozdan AI Karakter & Eşya Üret',
+      }),
+    ).toBeVisible();
+
+    expect(pageErrors).toEqual([]);
+  });
 });
 
 test.describe('T31: Mobil Responsive Çekmece ve Taşma Kontrolü', () => {

@@ -410,6 +410,7 @@ export const apiClient = {
       sketchPngB64: string;
       backgroundPngB64?: string;
       legend?: Array<Record<string, unknown>>;
+      useAi?: boolean;
     },
     correlationId?: string,
   ): Promise<{
@@ -419,6 +420,29 @@ export const apiClient = {
   }> {
     return requestJson(
       '/vision/sketch-to-layers',
+      { method: 'POST', body: JSON.stringify(payload) },
+      correlationId,
+    );
+  },
+
+  visionRegionInpaint(
+    payload: {
+      projectId: string;
+      canvasPngB64: string;
+      regionBox: [number, number, number, number];
+      prompt: string;
+      featherPx?: number;
+      useAi?: boolean;
+    },
+    correlationId?: string,
+  ): Promise<{
+    patchedCropPngB64: string;
+    cropBox: number[];
+    modelUsed: string;
+    correlationId: string;
+  }> {
+    return requestJson(
+      '/vision/region-inpaint',
       { method: 'POST', body: JSON.stringify(payload) },
       correlationId,
     );
@@ -527,6 +551,32 @@ export const apiClient = {
   ): Promise<Record<string, unknown>> {
     return requestJson(
       '/vision/character-pose',
+      { method: 'POST', body: JSON.stringify(payload) },
+      correlationId,
+    );
+  },
+
+  visionPoseToCharacter(
+    payload: {
+      projectId: string;
+      sketchPngB64: string;
+      characterPrompt: string;
+      propPrompt?: string | null;
+      useAi?: boolean;
+    },
+    correlationId?: string,
+  ): Promise<{
+    poseDescription: string;
+    characterPngB64: string;
+    propPngB64?: string | null;
+    rightArmAngleDeg?: number | null;
+    leftArmAngleDeg?: number | null;
+    propAngleDeg?: number | null;
+    modelUsed: string;
+    correlationId: string;
+  }> {
+    return requestJson(
+      '/vision/pose-to-character',
       { method: 'POST', body: JSON.stringify(payload) },
       correlationId,
     );
