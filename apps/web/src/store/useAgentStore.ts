@@ -96,8 +96,62 @@ const INITIAL_AGENT_STATE = {
   draftPrompt: '',
 };
 
+const AGENT_STORAGE_KEY = 'otoresim:agent:v1';
+
+interface PersistedAgentState {
+  messages: AgentChatMessage[];
+  pendingPatch: PendingGhostPatchView | null;
+  deepThink: boolean;
+  draftPrompt: string;
+}
+
+function loadPersistedAgent(): Partial<PersistedAgentState> {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return {};
+    const raw = window.localStorage.getItem(AGENT_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Partial<PersistedAgentState>;
+    return {
+      messages: Array.isArray(parsed.messages) ? parsed.messages : [],
+      pendingPatch: parsed.pendingPatch ?? null,
+      deepThink: Boolean(parsed.deepThink),
+      draftPrompt: typeof parsed.draftPrompt === 'string' ? parsed.draftPrompt : '',
+    };
+  } catch {
+    return {};
+  }
+}
+
+function savePersistedAgent(state: AgentStoreState): void {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    const payload: PersistedAgentState = {
+      messages: state.messages.slice(-60),
+      pendingPatch: state.pendingPatch,
+      deepThink: state.deepThink,
+      draftPrompt: state.draftPrompt,
+    };
+    window.localStorage.setItem(AGENT_STORAGE_KEY, JSON.stringify(payload));
+  } catch {
+    // Yoksay
+  }
+}
+
+function clearPersistedAgent(): void {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.removeItem(AGENT_STORAGE_KEY);
+    }
+  } catch {
+    // Yoksay
+  }
+}
+
+const persistedAgent = loadPersistedAgent();
+
 export const useAgentStore = create<AgentStoreState>()((set) => ({
   ...INITIAL_AGENT_STATE,
+  ...persistedAgent,
 
   addMessage: (incoming) => {
     const created: AgentChatMessage = {
@@ -171,9 +225,21 @@ export const useAgentStore = create<AgentStoreState>()((set) => ({
   },
 
   reset: () => {
+    clearPersistedAgent();
     set({
       ...INITIAL_AGENT_STATE,
       messages: [],
     });
   },
 }));
+
+useAgentStore.subscribe((state, prev) => {
+  if (
+    state.messages !== prev.messages ||
+    state.pendingPatch !== prev.pendingPatch ||
+    state.deepThink !== prev.deepThink ||
+    state.draftPrompt !== prev.draftPrompt
+  ) {
+    savePersistedAgent(state);
+  }
+});

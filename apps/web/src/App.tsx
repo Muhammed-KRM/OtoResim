@@ -88,8 +88,34 @@ export function App() {
   const [decomposeLayers, setDecomposeLayers] = useState<DecomposePreviewLayer[]>([]);
   const [decomposeError, setDecomposeError] = useState<string | null>(null);
   const [isAiRelighting, setIsAiRelighting] = useState(false);
-  const [logoBrandName, setLogoBrandName] = useState('OtoResim');
-  const [logoPrimaryHex, setLogoPrimaryHex] = useState('#1E3A8A');
+  const [logoBrandName, setLogoBrandName] = useState(() => {
+    try {
+      const raw = window.localStorage?.getItem('otoresim:logoPrefs:v1');
+      if (raw) {
+        const parsed = JSON.parse(raw) as { brandName?: string };
+        if (typeof parsed.brandName === 'string' && parsed.brandName.trim()) {
+          return parsed.brandName;
+        }
+      }
+    } catch {
+      // Yoksay
+    }
+    return 'OtoResim';
+  });
+  const [logoPrimaryHex, setLogoPrimaryHex] = useState(() => {
+    try {
+      const raw = window.localStorage?.getItem('otoresim:logoPrefs:v1');
+      if (raw) {
+        const parsed = JSON.parse(raw) as { primaryHex?: string };
+        if (typeof parsed.primaryHex === 'string' && /^#[0-9A-F]{6}$/i.test(parsed.primaryHex)) {
+          return parsed.primaryHex.toUpperCase();
+        }
+      }
+    } catch {
+      // Yoksay
+    }
+    return '#1E3A8A';
+  });
   const [logoGenerating, setLogoGenerating] = useState(false);
   const [logoTracing, setLogoTracing] = useState(false);
   const [characterStitching, setCharacterStitching] = useState(false);
@@ -126,6 +152,36 @@ export function App() {
     () => activeDisplayDoc.layers.find((layer) => layer.id === selectedLayerId) ?? null,
     [activeDisplayDoc.layers, selectedLayerId],
   );
+
+  // Logo Stüdyosu marka/renk tercihlerini ve bekleyen önizlemeyi yenilemede koru
+  useEffect(() => {
+    try {
+      window.localStorage?.setItem(
+        'otoresim:logoPrefs:v1',
+        JSON.stringify({ brandName: logoBrandName, primaryHex: logoPrimaryHex }),
+      );
+    } catch {
+      // Yoksay
+    }
+  }, [logoBrandName, logoPrimaryHex]);
+
+  useEffect(() => {
+    const restoredPatch = useAgentStore.getState().pendingPatch;
+    if (restoredPatch && restoredPatch.commands.length > 0 && !stagedPreviewDoc) {
+      const staged = ghostManagerRef.current?.stage(
+        {
+          patchId: restoredPatch.patchId,
+          summary: restoredPatch.summary,
+          rationale: restoredPatch.rationale,
+          commands: restoredPatch.commands,
+        },
+        useStudioStore.getState().document,
+      );
+      if (staged?.ok && staged.staged) {
+        setStagedPreviewDoc(staged.staged.previewDoc);
+      }
+    }
+  }, []);
 
   // Backend sağlık kontrolü
   useEffect(() => {

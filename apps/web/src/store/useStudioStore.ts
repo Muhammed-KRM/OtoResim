@@ -67,6 +67,64 @@ export interface StudioState {
 
 const DEFAULT_PROJECT_ID = 'local-draft';
 const DEFAULT_PROJECT_NAME = 'Yeni OtoResim Projesi';
+const STUDIO_STORAGE_KEY = 'otoresim:studio:v1';
+
+interface PersistedStudioDraft {
+  projectId: string;
+  document: SceneDocument;
+  dirty: boolean;
+  lastSavedAt: string | null;
+}
+
+function loadPersistedStudio(): PersistedStudioDraft | null {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return null;
+    const raw = window.localStorage.getItem(STUDIO_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<PersistedStudioDraft>;
+    if (
+      parsed &&
+      typeof parsed.projectId === 'string' &&
+      parsed.document &&
+      Array.isArray(parsed.document.layers)
+    ) {
+      return {
+        projectId: parsed.projectId,
+        document: parsed.document,
+        dirty: Boolean(parsed.dirty),
+        lastSavedAt: typeof parsed.lastSavedAt === 'string' ? parsed.lastSavedAt : null,
+      };
+    }
+  } catch {
+    // Bozuk veya erişilemeyen localStorage yoksayılır
+  }
+  return null;
+}
+
+function savePersistedStudio(state: StudioState): void {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    const payload: PersistedStudioDraft = {
+      projectId: state.projectId,
+      document: state.document,
+      dirty: state.dirty,
+      lastSavedAt: state.lastSavedAt,
+    };
+    window.localStorage.setItem(STUDIO_STORAGE_KEY, JSON.stringify(payload));
+  } catch {
+    // Depolama kotası aşılırsa sessizce devam edilir
+  }
+}
+
+function clearPersistedStudio(): void {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.removeItem(STUDIO_STORAGE_KEY);
+    }
+  } catch {
+    // Yoksay
+  }
+}
 
 function createInitialDocument(): SceneDocument {
   return createEmptySceneDocument(
@@ -105,11 +163,13 @@ export const useStudioStore = create<StudioState>()((set, get) => {
   const commandBus = new CommandBus();
   const toolManager = new ToolManager();
   const initialOptions = toolManager.getOptions();
+  const persisted = loadPersistedStudio();
+  const initialDoc = persisted?.document ?? createInitialDocument();
 
   return {
-    projectId: DEFAULT_PROJECT_ID,
-    document: createInitialDocument(),
-    selectedLayerId: null,
+    projectId: persisted?.projectId ?? DEFAULT_PROJECT_ID,
+    document: initialDoc,
+    selectedLayerId: initialDoc.layers[0]?.id ?? null,
     activeTool: toolManager.getActiveTool(),
     brushColor: initialOptions.brushColor,
     brushSize: initialOptions.brushSize,
@@ -118,9 +178,9 @@ export const useStudioStore = create<StudioState>()((set, get) => {
     viewport: { panX: 0, panY: 0, zoom: 1 },
     rendererBackend: 'uninitialized',
     lastRenderMs: 0,
-    dirty: false,
+    dirty: persisted?.dirty ?? false,
     saving: false,
-    lastSavedAt: null,
+    lastSavedAt: persisted?.lastSavedAt ?? null,
     canUndo: false,
     canRedo: false,
     historyCount: 0,
@@ -291,6 +351,7 @@ export const useStudioStore = create<StudioState>()((set, get) => {
     },
 
     resetDocument: (options) => {
+      clearPersistedStudio();
       const bus = get().commandBus;
       bus.clear();
       const id = options?.id ?? DEFAULT_PROJECT_ID;
@@ -312,4 +373,15 @@ export const useStudioStore = create<StudioState>()((set, get) => {
       });
     },
   };
+});
+
+useStudioStore.subscribe((state, prev) => {
+  if (
+    state.document !== prev.document ||
+    state.projectId !== prev.projectId ||
+    state.dirty !== prev.dirty ||
+    state.lastSavedAt !== prev.lastSavedAt
+  ) {
+    savePersistedStudio(state);
+  }
 });
