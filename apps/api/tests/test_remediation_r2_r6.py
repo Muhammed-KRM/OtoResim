@@ -1239,3 +1239,154 @@ async def test_vlm_sam2_vtracer_whole_object_and_ghost_free_plate_decomposition(
     outer = by_id["outer_hex"]
     assert outer["bbox"][2] >= 250
     assert outer["bbox"][3] >= 240
+
+
+
+def _make_overlap_shadow_scene() -> np.ndarray:
+    img = np.full((240, 240, 4), (18, 22, 30, 255), dtype=np.uint8)
+    hexp = np.array(
+        [[120, 10], [225, 65], [225, 190], [120, 235], [15, 190], [15, 65]], np.int32
+    )
+    cv2.fillPoly(img, [hexp], (36, 22, 13, 255))
+    cv2.rectangle(img, (60, 120), (180, 140), (232, 178, 4, 255), -1)
+    cv2.rectangle(img, (80, 70), (160, 104), (245, 199, 34, 255), -1)
+    cv2.rectangle(img, (100, 105), (112, 130), (238, 186, 20, 255), -1)
+    cv2.rectangle(img, (80, 150), (140, 205), (220, 160, 10, 255), -1)
+    cv2.rectangle(img, (141, 150), (160, 205), (44, 28, 16, 255), -1)
+    return img
+
+
+_OVERLAP_OBJECTS: list[dict[str, Any]] = [
+    {
+        "id": "plate",
+        "label": "Plaka",
+        "kind": "backing_plate",
+        "bbox": [15, 10, 211, 226],
+        "positive_points_xy": [[40, 80]],
+        "z_order": 1,
+    },
+    {
+        "id": "table",
+        "label": "Masa",
+        "kind": "graphic_object",
+        "bbox": [60, 118, 121, 23],
+        "positive_points_xy": [[70, 130], [170, 130]],
+        "z_order": 4,
+    },
+    {
+        "id": "cham",
+        "label": "Bukalemun",
+        "kind": "graphic_object",
+        "bbox": [80, 70, 81, 61],
+        "positive_points_xy": [[120, 85], [106, 112]],
+        "z_order": 5,
+    },
+    {
+        "id": "m",
+        "label": "M",
+        "kind": "graphic_object",
+        "bbox": [80, 150, 81, 56],
+        "positive_points_xy": [[110, 175], [150, 175]],
+        "z_order": 3,
+    },
+]
+
+
+def _layers_to_canvases(layers: list[dict[str, Any]], size: int) -> dict[str, np.ndarray]:
+    from api.vision.layer_decomposer import decode_png_b64_to_rgba
+
+    out: dict[str, np.ndarray] = {}
+    for layer in layers:
+        bx, by, bw, bh = layer["bbox"]
+        canvas = np.zeros((size, size, 4), dtype=np.uint8)
+        canvas[by : by + bh, bx : bx + bw] = decode_png_b64_to_rgba(layer["rgba_b64"])
+        out[layer["id"]] = canvas
+    return out
+
+
+@pytest.mark.asyncio
+async def test_sam_ownership_keeps_shadows_legs_and_completes_hidden_table() -> None:
+    from api.vision.layer_decomposer import LayerDecomposer
+
+    img = _make_overlap_shadow_scene()
+    res = await LayerDecomposer().decompose_semantic_objects(
+        img, planned_objects=[dict(o) for o in _OVERLAP_OBJECTS]
+    )
+    canv = _layers_to_canvases(res["layers"], 240)
+    by_id = {layer["id"]: layer for layer in res["layers"]}
+
+    # 1. Plaka rengine benzeyen koyu M golgesi M katmaninda kalmali (eskiden siliniyordu)
+    shadow = np.zeros((240, 240), dtype=bool)
+    shadow[150:206, 141:161] = True
+    assert float((canv["m"][:, :, 3][shadow] > 0).mean()) >= 0.9
+
+    # 2. Masanin kutusuna giren bacak bukalemunda kalmali (eskiden masaya gidiyordu)
+    leg = np.zeros((240, 240), dtype=bool)
+    leg[105:131, 100:113] = True
+    assert float((canv["cham"][:, :, 3][leg] > 0).mean()) >= 0.9
+
+    # 3. Bacagin arkasinda kalan masa yuzeyi masa rengiyle tamamlanmali
+    assert by_id["table"]["fill_method"] == "amodal_complete"
+    px = canv["table"][125, 106]
+    assert int(px[3]) == 255
+    assert abs(int(px[0]) - 232) < 30 and abs(int(px[1]) - 178) < 30
+
+    # 4. Obje katmanlarinda plaka halesi olmamali (kutu objeye siki oturmali)
+    assert by_id["table"]["bbox"][1] >= 116
+    assert by_id["m"]["bbox"][0] >= 76
+
+    qa = res["quality_report"]
+    assert qa["orphan_ratio"] < 0.01
+
+
+class _CriticProxy:
+    """Ilk kontrolde bukalemuna eksik parca raporlayan, sonra temiz donen sahte VLM."""
+
+    def __init__(self) -> None:
+        self.critic_calls = 0
+
+    async def chat_completions(
+        self, messages: list[dict[str, Any]], **_kwargs: Any
+    ) -> dict[str, Any]:
+        self.critic_calls += 1
+        if self.critic_calls == 1:
+            payload = {
+                "issues": [
+                    {
+                        "layer_index": 3,
+                        "problem": "missing_part",
+                        "add_points": [[480, 440]],
+                        "remove_points": [],
+                        "note": "bacak eksik",
+                    }
+                ]
+            }
+        else:
+            payload = {"issues": []}
+        return {"choices": [{"message": {"content": json.dumps(payload)}}]}
+
+    async def generate_image(self, *_args: Any, **_kwargs: Any) -> Any:
+        from api.core.exceptions import ProviderError
+
+        raise ProviderError("test: gorsel uretim kapali")
+
+
+@pytest.mark.asyncio
+async def test_quality_loop_runs_vlm_critic_and_repairs_flagged_layer() -> None:
+    from api.vision.layer_decomposer import LayerDecomposer
+
+    proxy = _CriticProxy()
+    decomposer = LayerDecomposer(proxy_client=proxy)  # type: ignore[arg-type]
+    res = await decomposer.decompose_semantic_objects(
+        _make_overlap_shadow_scene(), planned_objects=[dict(o) for o in _OVERLAP_OBJECTS]
+    )
+    qa = res["quality_report"]
+    assert proxy.critic_calls >= 2
+    assert qa["rounds"] >= 1
+    assert "cham" in qa["repaired_layers"]
+    assert any(i["source"] == "vlm" and i["layer_id"] == "cham" for i in qa["issues_found"])
+    assert qa["remaining_issues"] == []
+    canv = _layers_to_canvases(res["layers"], 240)
+    leg = np.zeros((240, 240), dtype=bool)
+    leg[105:131, 100:113] = True
+    assert float((canv["cham"][:, :, 3][leg] > 0).mean()) >= 0.9

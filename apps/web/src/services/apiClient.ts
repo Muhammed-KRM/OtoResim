@@ -504,6 +504,12 @@ export const apiClient = {
     layers: Array<Record<string, unknown>>;
     backgroundPngB64: string;
     correlationId: string;
+    qualityReport?: {
+      rounds?: number;
+      repaired_layers?: string[];
+      remaining_issues?: Array<Record<string, unknown>>;
+      orphan_ratio?: number;
+    } | null;
   }> {
     return requestJson(
       '/vision/decompose',

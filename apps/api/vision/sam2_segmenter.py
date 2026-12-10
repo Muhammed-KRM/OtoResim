@@ -303,8 +303,26 @@ class Sam2OnnxSegmenter:
         mask_threshold: float = 0.0,
     ) -> tuple[np.ndarray, float]:
         """Kutu + pozitif/negatif nokta istemiyle tek obje piksel maskesi dondurur."""
+        logits, score = self.predict_logits(
+            encoded,
+            box_xyxy=box_xyxy,
+            positive_points_xy=positive_points_xy,
+            negative_points_xy=negative_points_xy,
+        )
+        return (logits > mask_threshold), score
+
+    def predict_logits(
+        self,
+        encoded: Sam2EncodedImage,
+        *,
+        box_xyxy: tuple[int, int, int, int] | None = None,
+        positive_points_xy: list[tuple[float, float]] | None = None,
+        negative_points_xy: list[tuple[float, float]] | None = None,
+        prev_logits: np.ndarray | None = None,
+    ) -> tuple[np.ndarray, float]:
+        """Piksel basina SAM guven skoru (logit) dondurur; onceki maskeyle iyilestirir."""
         if self._decoder_sess is None:
-            empty = np.zeros((encoded.orig_height, encoded.orig_width), dtype=bool)
+            empty = np.full((encoded.orig_height, encoded.orig_width), -20.0, dtype=np.float32)
             return empty, 0.0
 
         coords_list: list[list[float]] = []
@@ -324,7 +342,7 @@ class Sam2OnnxSegmenter:
             labels_list.append(3.0)
 
         if not coords_list:
-            empty = np.zeros((encoded.orig_height, encoded.orig_width), dtype=bool)
+            empty = np.full((encoded.orig_height, encoded.orig_width), -20.0, dtype=np.float32)
             return empty, 0.0
 
         point_coords = np.array(coords_list, dtype=np.float32)[np.newaxis, :, :]
@@ -336,11 +354,18 @@ class Sam2OnnxSegmenter:
         )
         point_labels = np.array(labels_list, dtype=np.float32)[np.newaxis, :]
 
-        mask_input = np.zeros(
-            (1, 1, encoded.enc_height // 4, encoded.enc_width // 4),
-            dtype=np.float32,
-        )
+        low_h, low_w = encoded.enc_height // 4, encoded.enc_width // 4
+        mask_input = np.zeros((1, 1, low_h, low_w), dtype=np.float32)
         has_mask_input = np.array([0], dtype=np.float32)
+        if prev_logits is not None and prev_logits.ndim == 2:
+            # SAM'in iteratif iyilestirmesi: onceki maske dusuk cozunurlukte geri verilir
+            low = cv2.resize(
+                np.clip(prev_logits.astype(np.float32), -20.0, 20.0),
+                (low_w, low_h),
+                interpolation=cv2.INTER_LINEAR,
+            )
+            mask_input[0, 0] = low
+            has_mask_input = np.array([1], dtype=np.float32)
         orig_im_size = np.array(
             [encoded.orig_height, encoded.orig_width],
             dtype=self._orig_size_dtype,
@@ -380,7 +405,7 @@ class Sam2OnnxSegmenter:
                 interpolation=cv2.INTER_LINEAR,
             )
 
-        return (logits > mask_threshold), best_score
+        return logits.astype(np.float32), best_score
 
 
 def get_sam2_segmenter(*, allow_download: bool = True) -> Sam2OnnxSegmenter:

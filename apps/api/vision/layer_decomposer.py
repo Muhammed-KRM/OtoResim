@@ -814,18 +814,22 @@ class LayerDecomposer:
         image_rgba: np.ndarray,
         omask: np.ndarray,
         occluder_union: np.ndarray,
+        *,
+        ai_budget: dict[str, int] | None = None,
     ) -> tuple[np.ndarray, np.ndarray | None]:
         """Ustteki obje (orn. bukalemun) kaldirilinca alttaki objenin (masa) eksigini tamamlar."""
         img_h, img_w = image_rgba.shape[:2]
-        if not np.any(occluder_union):
+        if not np.any(occluder_union) or int(np.sum(omask)) < 16:
             return omask, None
 
         m_u8 = np.where(omask, 255, 0).astype(np.uint8)
         cnts, _ = cv2.findContours(m_u8, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
         if not cnts:
             return omask, None
-        all_pts = np.vstack(cnts)
-        hull = cv2.convexHull(all_pts)
+        # Kucuk kopuk parcalar zarfi sismesin diye yalnizca anlamli konturlari kullan
+        min_cnt = max(12.0, 0.02 * float(np.sum(omask)))
+        big_cnts = [c for c in cnts if cv2.contourArea(c) >= min_cnt] or cnts
+        hull = cv2.convexHull(np.vstack(big_cnts))
         hull_u8 = np.zeros((img_h, img_w), dtype=np.uint8)
         cv2.drawContours(hull_u8, [hull], -1, 255, thickness=-1)
         hull_mask = hull_u8 > 0
@@ -843,74 +847,69 @@ class LayerDecomposer:
         rgb = image_rgba[:, :, :3]
         local_omask = omask[by : by + bh, bx : bx + bw]
         local_hole = amodal_hole[by : by + bh, bx : bx + bw]
-
-        # Alttaki objenin aydinlik/ana yuzey rengini ornekle (koyu golgelerin bulasmasini onle)
-        obj_rgbs = rgb[by : by + bh, bx : bx + bw][local_omask].astype(np.float32)
-        if len(obj_rgbs) == 0:
+        if not np.any(local_omask):
             return omask, None
-
-        luma = 0.299 * obj_rgbs[:, 0] + 0.587 * obj_rgbs[:, 1] + 0.114 * obj_rgbs[:, 2]
-        bright_sel = luma >= float(np.percentile(luma, 45))
-        surface_rgbs = obj_rgbs[bright_sel] if np.any(bright_sel) else obj_rgbs
-        surface_med = np.median(surface_rgbs, axis=0).astype(np.uint8)
-        rgb_std = float(np.mean(np.std(surface_rgbs, axis=0)))
 
         crop_rgb = np.zeros((bh, bw, 3), dtype=np.uint8)
         crop_rgb[local_omask] = rgb[by : by + bh, bx : bx + bw][local_omask]
 
-        used_ai = False
-        if self._proxy_client is not None and rgb_std >= 28.0 and int(np.sum(local_hole)) >= 120:
-            # Dokulu objelerde 1.6x baglamsal AI amodal inpaint dene
-            crop_rgba_in = np.dstack(
-                [
-                    crop_rgb,
-                    np.where(local_omask, 255, 0).astype(np.uint8),
-                ]
-            )
+        # Deterministik tamamlama: her bos pikseli objenin EN YAKIN kendi pikseliyle doldur.
+        # Boylece low-poly yuzeyler komsu yuzeyin rengiyle uzar; siyah kenar karismaz.
+        _, nearest = cv2.distanceTransformWithLabels(
+            np.where(local_omask, 0, 255).astype(np.uint8),
+            cv2.DIST_L2,
+            5,
+            labelType=cv2.DIST_LABEL_PIXEL,
+        )
+        src_ys, src_xs = np.where(local_omask)
+        hole_ys, hole_xs = np.where(local_hole)
+        pix = nearest[hole_ys, hole_xs] - 1
+        valid = (pix >= 0) & (pix < len(src_ys))
+        fallback_rgb = crop_rgb.copy()
+        fallback_rgb[hole_ys[valid], hole_xs[valid]] = crop_rgb[
+            src_ys[pix[valid]], src_xs[pix[valid]]
+        ]
+        if int(np.sum(local_hole)) >= 40:
+            blurred = cv2.medianBlur(fallback_rgb, 5)
+            fallback_rgb[local_hole] = blurred[local_hole]
+
+        result_rgb = fallback_rgb
+        hole_px = int(np.sum(local_hole))
+        budget_ok = ai_budget is None or ai_budget.get("left", 0) > 0
+        if self._proxy_client is not None and hole_px >= 150 and budget_ok:
+            if ai_budget is not None:
+                ai_budget["left"] = ai_budget.get("left", 0) - 1
+            crop_rgba_in = np.dstack([crop_rgb, np.where(local_omask, 255, 0).astype(np.uint8)])
             buf = io.BytesIO()
             Image.fromarray(crop_rgba_in, mode="RGBA").save(buf, format="PNG")
             try:
                 gen_res = await self._proxy_client.generate_image(
-                    "Complete and reconstruct ONLY the missing/occluded top surface of this "
-                    "isolated graphic object seamlessly matching its exact colors, geometry, "
-                    "and clean shading. Keep transparent areas outside the object clean.",
+                    "This is a single isolated graphic object with a missing region that was "
+                    "hidden behind another object. Reconstruct ONLY the missing part so the object "
+                    "looks complete, continuing its exact existing colors, flat facets, edges and "
+                    "shading style. Do not add new objects, text or details. Keep the same size.",
                     input_images=[(buf.getvalue(), "image/png")],
                 )
                 with Image.open(io.BytesIO(gen_res.image_bytes)) as ai_img:
                     ai_rgb = np.array(ai_img.convert("RGB"), dtype=np.uint8)
                 if ai_rgb.shape[:2] != (bh, bw):
                     ai_rgb = cv2.resize(ai_rgb, (bw, bh), interpolation=cv2.INTER_LINEAR)
-                crop_rgb[local_hole] = ai_rgb[local_hole]
-                used_ai = True
+                # Dogrulama: AI dolgusu objenin renk dagilimiyla uyusmuyorsa reddet
+                lab_ai = cv2.cvtColor(ai_rgb, cv2.COLOR_RGB2LAB).astype(np.float32)
+                lab_fb = cv2.cvtColor(fallback_rgb, cv2.COLOR_RGB2LAB).astype(np.float32)
+                diff = float(
+                    np.linalg.norm(
+                        lab_ai[local_hole].mean(axis=0) - lab_fb[local_hole].mean(axis=0)
+                    )
+                )
+                if diff <= 30.0:
+                    result_rgb = fallback_rgb.copy()
+                    result_rgb[local_hole] = ai_rgb[local_hole]
             except (ProviderError, OSError, ValueError):
-                used_ai = False
-
-        if not used_ai:
-            # Geometrik / duz yuzeylerde once ana yuzey rengiyle doldur, sonra kenarlari yumusat
-            seed_rgb = crop_rgb.copy()
-            seed_rgb[local_hole] = surface_med
-            if rgb_std >= 18.0:
-                # Hafif kenar harmanlama icin sinir bandinda TELEA
-                edge_band = (
-                    cv2.dilate(
-                        np.where(local_hole, 255, 0).astype(np.uint8),
-                        np.ones((3, 3), dtype=np.uint8),
-                    )
-                    > 0
-                ) & (~local_omask)
-                if np.any(edge_band):
-                    bgr = cv2.cvtColor(seed_rgb, cv2.COLOR_RGB2BGR)
-                    inp = cv2.inpaint(
-                        bgr,
-                        np.where(edge_band, 255, 0).astype(np.uint8),
-                        3,
-                        cv2.INPAINT_TELEA,
-                    )
-                    seed_rgb = cv2.cvtColor(inp, cv2.COLOR_BGR2RGB)
-            crop_rgb = seed_rgb
+                result_rgb = fallback_rgb
 
         override_rgba = np.zeros((img_h, img_w, 4), dtype=np.uint8)
-        override_rgba[by : by + bh, bx : bx + bw, :3] = crop_rgb
+        override_rgba[by : by + bh, bx : bx + bw, :3] = result_rgb
         override_rgba[full_mask, 3] = 255
         return full_mask, override_rgba
 
@@ -1007,6 +1006,368 @@ class LayerDecomposer:
         local_poly = poly.astype(np.float32) - np.array([tight[0], tight[1]], dtype=np.float32)
         return filled_mask, plate_color_mask, override_rgba, local_poly, plate_hex
 
+    def _object_sam_logits(
+        self,
+        segmenter: Sam2OnnxSegmenter,
+        encoded_sam: Sam2EncodedImage | None,
+        rgb: np.ndarray,
+        fg_mask: np.ndarray,
+        obj: dict[str, Any],
+        prompt: dict[str, Any],
+        plate_inner_eroded: np.ndarray,
+        prev_logits: np.ndarray | None = None,
+    ) -> np.ndarray:
+        """Tek obje icin kutu disi bastirilmis piksel basina SAM guven haritasi uretir."""
+        img_h, img_w = rgb.shape[:2]
+        x1, y1, x2, y2 = prompt["box"]
+        box_mask = np.zeros((img_h, img_w), dtype=bool)
+        box_mask[y1:y2, x1:x2] = True
+        kind = obj["kind"]
+
+        if kind == "text_block":
+            return np.where(box_mask & fg_mask, 4.0, -20.0).astype(np.float32)
+
+        if encoded_sam is not None:
+            logits, _ = segmenter.predict_logits(
+                encoded_sam,
+                box_xyxy=(x1, y1, x2, y2),
+                positive_points_xy=prompt["pos"],
+                negative_points_xy=prompt["neg"][:12],
+                prev_logits=prev_logits,
+            )
+        else:
+            fb_mask = fallback_box_grabcut_mask(
+                rgb,
+                fg_mask,
+                (x1, y1, x2, y2),
+                positive_points_xy=prompt["pos"],
+                negative_points_xy=prompt["neg"][:12],
+            )
+            logits = np.where(fb_mask, 4.0, -20.0).astype(np.float32)
+
+        logits = np.where(box_mask & fg_mask, logits, -20.0).astype(np.float32)
+        if kind == "hollow_frame" and np.any(plate_inner_eroded):
+            logits[plate_inner_eroded] = -20.0
+        return logits
+
+    def _resolve_pixel_ownership(
+        self,
+        objects: list[dict[str, Any]],
+        logits_map: dict[str, np.ndarray],
+        fg_mask: np.ndarray,
+        plate_filled_union: np.ndarray,
+        plate_color_union: np.ndarray | None = None,
+    ) -> tuple[dict[str, np.ndarray], np.ndarray, dict[str, np.ndarray]]:
+        """Pikselleri SAM guven skoruna gore objelere dagitir; plaka rengine gore silmez."""
+        img_h, img_w = fg_mask.shape[:2]
+        if plate_color_union is None:
+            plate_color_union = np.zeros((img_h, img_w), dtype=bool)
+        ids = [o["id"] for o in objects if o["id"] in logits_map]
+        if not ids:
+            return {}, np.zeros((img_h, img_w), dtype=bool), {}
+        obj_by_id = {o["id"]: o for o in objects}
+
+        any_positive = np.zeros((img_h, img_w), dtype=bool)
+        for oid in ids:
+            if obj_by_id[oid]["kind"] != "hollow_frame":
+                any_positive |= logits_map[oid] > 0.0
+
+        scores = np.full((len(ids), img_h, img_w), -1e4, dtype=np.float32)
+        for idx, oid in enumerate(ids):
+            obj = obj_by_id[oid]
+            sc = logits_map[oid].copy()
+            sc += 0.02 * float(obj.get("z_order") or 0)
+            if obj["kind"] == "hollow_frame":
+                # Cerceve, ic objelerin pozitif oldugu yerde onlara yol verir
+                sc = np.where(any_positive, sc - 12.0, sc)
+            if obj["kind"] == "sub_part" and obj.get("parent_id") in obj_by_id:
+                # Alt parca (goz) kendi maskesinde ebeveyninden once gelir
+                sc = np.where(sc > 0.0, sc + 50.0, sc)
+            scores[idx] = sc
+
+        best_idx = np.argmax(scores, axis=0)
+        best_val = np.max(scores, axis=0)
+        # Plaka rengindeki pikseller yalnizca SAM cok eminse (obje ici koyu golge) objeye gecer;
+        # SAM kenar halesindeki zayif pozitif plaka pikselleri plakada kalir.
+        owned = fg_mask & (best_val > 0.0) & ~(plate_color_union & (best_val < 1.5))
+        owner_map = np.where(owned, best_idx + 1, 0).astype(np.int32)
+
+        # Kucuk kopuk parcalari serbest birak ve komsu baska objeye ver (piksel kaybi olmadan)
+        for idx, oid in enumerate(ids, start=1):
+            obj = obj_by_id[oid]
+            if obj["kind"] == "text_block":
+                continue
+            omask = owner_map == idx
+            area_total = int(np.sum(omask))
+            if area_total < 8:
+                continue
+            num_cc, cc_map, stats, _ = cv2.connectedComponentsWithStats(
+                np.where(omask, 255, 0).astype(np.uint8), connectivity=8
+            )
+            if num_cc <= 2:
+                continue
+            main_cid = 1 + int(np.argmax(stats[1:, cv2.CC_STAT_AREA]))
+            min_keep = (
+                10**9 if obj["kind"] == "sub_part" else max(24, int(0.012 * area_total))
+            )
+            for cid in range(1, num_cc):
+                if cid == main_cid or int(stats[cid, cv2.CC_STAT_AREA]) >= min_keep:
+                    continue
+                comp = cc_map == cid
+                ring = (
+                    cv2.dilate(
+                        np.where(comp, 255, 0).astype(np.uint8),
+                        np.ones((7, 7), dtype=np.uint8),
+                    )
+                    > 0
+                ) & (~comp)
+                neighbor_owners = owner_map[ring]
+                neighbor_owners = neighbor_owners[
+                    (neighbor_owners > 0) & (neighbor_owners != idx)
+                ]
+                if neighbor_owners.size:
+                    owner_map[comp] = int(np.bincount(neighbor_owners).argmax())
+                else:
+                    owner_map[comp] = 0
+
+        # Sahipsiz pikseller: 6px icindeki obje konturuna bagla, kalanlar plaka veya yetim
+        unowned = fg_mask & (owner_map == 0) & (~plate_color_union)
+        if np.any(unowned) and np.any(owner_map > 0):
+            dist, nearest = cv2.distanceTransformWithLabels(
+                np.where(owner_map > 0, 0, 255).astype(np.uint8),
+                cv2.DIST_L2,
+                5,
+                labelType=cv2.DIST_LABEL_PIXEL,
+            )
+            seed_ys, seed_xs = np.where(owner_map > 0)
+            seed_owner = owner_map[seed_ys, seed_xs]
+            uys, uxs = np.where(unowned & (dist <= 6.0))
+            if len(uys):
+                pix = nearest[uys, uxs] - 1
+                valid = (pix >= 0) & (pix < len(seed_owner))
+                owner_map[uys[valid], uxs[valid]] = seed_owner[pix[valid]]
+
+        resolved: dict[str, np.ndarray] = {}
+        for idx, oid in enumerate(ids, start=1):
+            m = owner_map == idx
+            if np.any(m):
+                resolved[oid] = m
+
+        orphan = fg_mask & (owner_map == 0) & (~plate_filled_union)
+
+        holes: dict[str, np.ndarray] = {}
+        for oid, m in resolved.items():
+            obj = obj_by_id[oid]
+            pid = obj.get("parent_id")
+            if obj["kind"] == "sub_part" and pid and pid in resolved:
+                holes[pid] = m if pid not in holes else (holes[pid] | m)
+        return resolved, orphan, holes
+
+    @staticmethod
+    def _deterministic_quality_issues(
+        objects: list[dict[str, Any]],
+        resolved: dict[str, np.ndarray],
+        orphan: np.ndarray,
+        fg_mask: np.ndarray,
+    ) -> list[dict[str, Any]]:
+        """Yetim piksel kumelerini ve baska objenin kutusuna tasan parcalari tespit eder."""
+        issues: list[dict[str, Any]] = []
+        fg_count = max(1, int(np.sum(fg_mask)))
+        obj_by_id = {o["id"]: o for o in objects}
+
+        if np.any(orphan):
+            num_cc, cc_map, stats, cents = cv2.connectedComponentsWithStats(
+                np.where(orphan, 255, 0).astype(np.uint8), connectivity=8
+            )
+            min_area = max(20, int(0.0015 * fg_count))
+            for cid in range(1, num_cc):
+                if int(stats[cid, cv2.CC_STAT_AREA]) < min_area:
+                    continue
+                cx, cy = float(cents[cid][0]), float(cents[cid][1])
+                best_oid = None
+                best_area = 10**12
+                for o in objects:
+                    if o["kind"] in ("backing_plate", "hollow_frame", "text_block"):
+                        continue
+                    bx, by, bw, bh = o["bbox"]
+                    if bx - 6 <= cx <= bx + bw + 6 and by - 6 <= cy <= by + bh + 6:
+                        if bw * bh < best_area:
+                            best_area = bw * bh
+                            best_oid = o["id"]
+                if best_oid:
+                    comp = cc_map == cid
+                    ys, xs = np.where(comp)
+                    mid = len(ys) // 2
+                    issues.append(
+                        {
+                            "layer_id": best_oid,
+                            "problem": "missing_part",
+                            "source": "metric",
+                            "add_points": [[float(xs[mid]), float(ys[mid])]],
+                            "remove_points": [],
+                            "note": f"{int(stats[cid, cv2.CC_STAT_AREA])} piksel sahipsiz",
+                        }
+                    )
+
+        for oid, m in resolved.items():
+            obj = obj_by_id.get(oid)
+            if obj is None or obj["kind"] in ("text_block", "hollow_frame"):
+                continue
+            bx, by, bw, bh = obj["bbox"]
+            ys, xs = np.where(m)
+            if not len(ys):
+                continue
+            outside = (xs < bx - 8) | (xs > bx + bw + 8) | (ys < by - 8) | (ys > by + bh + 8)
+            if int(np.sum(outside)) >= max(20, int(0.05 * len(ys))):
+                oi = int(np.argmax(outside))
+                issues.append(
+                    {
+                        "layer_id": oid,
+                        "problem": "extra_part",
+                        "source": "metric",
+                        "add_points": [],
+                        "remove_points": [[float(xs[oi]), float(ys[oi])]],
+                        "note": "Obje kendi kutusunun disina tasiyor",
+                    }
+                )
+        return issues
+
+    async def _vlm_quality_issues(
+        self,
+        image_rgba: np.ndarray,
+        objects: list[dict[str, Any]],
+        resolved: dict[str, np.ndarray],
+    ) -> tuple[list[dict[str, Any]], str | None]:
+        """Ayrilan katmanlari VLM'e gosterip eksik/fazla parca listesi ister."""
+        if self._proxy_client is None or not resolved:
+            return [], None
+        img_h, img_w = image_rgba.shape[:2]
+        rgb = image_rgba[:, :, :3]
+        order = [o for o in objects if o["id"] in resolved]
+        thumb = 200
+        cols = min(4, max(1, len(order)))
+        rows = (len(order) + cols - 1) // cols
+        sheet = np.full((rows * (thumb + 24), cols * thumb, 3), (200, 204, 212), dtype=np.uint8)
+        for i, obj in enumerate(order):
+            m = resolved[obj["id"]]
+            bb = _compute_tight_bbox(m)
+            if bb is None:
+                continue
+            bx, by, bw, bh = bb
+            tile = np.full((bh, bw, 3), (200, 204, 212), dtype=np.uint8)
+            lm = m[by : by + bh, bx : bx + bw]
+            tile[lm] = rgb[by : by + bh, bx : bx + bw][lm]
+            sc = min(thumb / max(1, bw), thumb / max(1, bh))
+            tw, th = max(1, int(bw * sc)), max(1, int(bh * sc))
+            tile = cv2.resize(tile, (tw, th), interpolation=cv2.INTER_AREA)
+            r, c = divmod(i, cols)
+            oy, ox = r * (thumb + 24) + 24, c * thumb
+            sheet[oy : oy + th, ox : ox + tw] = tile
+            cv2.putText(
+                sheet, str(i + 1), (ox + 4, oy - 6), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 0), 2
+            )
+
+        def _png_b64(arr: np.ndarray) -> str:
+            buf = io.BytesIO()
+            Image.fromarray(arr, mode="RGB").save(buf, format="PNG")
+            return base64.b64encode(buf.getvalue()).decode("ascii")
+
+        preview = rgb
+        if max(img_h, img_w) > 1024:
+            s = 1024.0 / max(img_h, img_w)
+            preview = cv2.resize(
+                rgb, (int(img_w * s), int(img_h * s)), interpolation=cv2.INTER_AREA
+            )
+
+        listing = "\n".join(f"{i + 1}. {o['label']} ({o['kind']})" for i, o in enumerate(order))
+        prompt = (
+            "1. gorsel orijinal resim, 2. gorsel bu resimden ayrilan katmanlar (numarali). "
+            "Her katmani orijinalle karsilastir. Bir katmanda eksik parca (orn. bukalemunun "
+            "bacagi baska katmana gitmis) veya baska objeye ait fazla parca varsa raporla. "
+            "Noktalari ORIJINAL resim uzerinde 0..1000 olcekli [y, x] olarak ver.\n"
+            f"Katmanlar:\n{listing}\n"
+            'SADECE JSON: {"issues": [{"layer_index": 1, "problem": "missing_part|extra_part", '
+            '"add_points": [[y, x]], "remove_points": [[y, x]], "note": "kisa aciklama"}]} '
+            'Sorun yoksa {"issues": []} dondur.'
+        )
+        settings = get_settings()
+        try:
+            completion = await self._proxy_client.chat_completions(
+                [
+                    {
+                        "role": "user",
+                        "content": [
+                            {"type": "text", "text": prompt},
+                            {
+                                "type": "image_url",
+                                "image_url": {"url": f"data:image/png;base64,{_png_b64(preview)}"},
+                            },
+                            {
+                                "type": "image_url",
+                                "image_url": {"url": f"data:image/png;base64,{_png_b64(sheet)}"},
+                            },
+                        ],
+                    }
+                ],
+                model=settings.antigravity_fast_model,
+            )
+        except (ProviderError, ValueError, TypeError):
+            return [], None
+
+        choices = completion.get("choices") or []
+        content = ""
+        if choices and isinstance(choices[0], dict):
+            content = str(choices[0].get("message", {}).get("content") or "")
+        match = re.search(r"\{[\s\S]*\}", content)
+        if not match:
+            return [], settings.antigravity_fast_model
+        try:
+            parsed = json.loads(match.group(0))
+        except ValueError:
+            return [], settings.antigravity_fast_model
+        raw_issues = parsed.get("issues") if isinstance(parsed, dict) else None
+        if not isinstance(raw_issues, list):
+            return [], settings.antigravity_fast_model
+
+        def _to_xy(pts: Any) -> list[list[float]]:
+            out: list[list[float]] = []
+            if not isinstance(pts, list):
+                return out
+            for p in pts[:4]:
+                if isinstance(p, (list, tuple)) and len(p) >= 2:
+                    try:
+                        yv, xv = float(p[0]), float(p[1])
+                    except (TypeError, ValueError):
+                        continue
+                    out.append([xv / 1000.0 * img_w, yv / 1000.0 * img_h])
+            return out
+
+        issues: list[dict[str, Any]] = []
+        for it in raw_issues[:8]:
+            if not isinstance(it, dict):
+                continue
+            try:
+                li = int(it.get("layer_index", 0)) - 1
+            except (TypeError, ValueError):
+                continue
+            if not (0 <= li < len(order)):
+                continue
+            add_pts = _to_xy(it.get("add_points"))
+            rem_pts = _to_xy(it.get("remove_points"))
+            if not add_pts and not rem_pts:
+                continue
+            issues.append(
+                {
+                    "layer_id": order[li]["id"],
+                    "problem": str(it.get("problem") or "missing_part"),
+                    "source": "vlm",
+                    "add_points": add_pts,
+                    "remove_points": rem_pts,
+                    "note": str(it.get("note") or "")[:200],
+                }
+            )
+        return issues, settings.antigravity_fast_model
+
     async def decompose_semantic_objects(
         self,
         image_rgba: np.ndarray,
@@ -1066,163 +1427,137 @@ class LayerDecomposer:
                 }
             )
 
-        non_plate_fg = fg_mask & (~plate_color_union)
-
-        # 2. SAM 2.1 ONNX ile her on-plan objeyi kendi sinirlari icinde butun olarak kes
+        # 2. SAM 2.1 ONNX ile her on-plan obje icin piksel basina guven haritasi uret
         segmenter = self._segmenter or get_sam2_segmenter()
         encoded_sam: Sam2EncodedImage | None = None
         if non_plate_objs:
             encoded_sam = segmenter.encode_rgb(rgb)
         sam2_used = encoded_sam is not None
 
-        raw_fg_masks: dict[str, np.ndarray] = {}
+        plate_inner_eroded = np.zeros((img_h, img_w), dtype=bool)
+        if np.any(plate_inner_filled):
+            plate_inner_eroded = (
+                cv2.erode(
+                    np.where(plate_inner_filled, 255, 0).astype(np.uint8),
+                    np.ones((5, 5), dtype=np.uint8),
+                )
+                > 0
+            )
+
+        prompts: dict[str, dict[str, Any]] = {}
+        logits_map: dict[str, np.ndarray] = {}
         for obj in non_plate_objs:
             oid = obj["id"]
             kind = obj["kind"]
             bx, by, bw, bh = obj["bbox"]
-            pad = 4 if kind != "text_block" else 2
+            pad = 6 if kind != "text_block" else 2
             x1 = max(0, bx - pad)
             y1 = max(0, by - pad)
             x2 = min(img_w, bx + bw + pad)
             y2 = min(img_h, by + bh + pad)
-            box_mask = np.zeros((img_h, img_w), dtype=bool)
-            box_mask[y1:y2, x1:x2] = True
-
-            if kind == "text_block":
-                raw_fg_masks[oid] = non_plate_fg & box_mask
-                continue
 
             pos_pts = [(float(p[0]), float(p[1])) for p in obj.get("positive_points_xy") or []]
             neg_pts: list[tuple[float, float]] = []
-
             parent_id = obj.get("parent_id")
             for other in non_plate_objs:
-                if other["id"] == oid or other["id"] == parent_id:
+                if other["id"] in (oid, parent_id) or other.get("parent_id") == oid:
                     continue
-                if other.get("parent_id") == oid:
+                if other["kind"] == "hollow_frame" and kind != "hollow_frame":
                     continue
                 for op in other.get("positive_points_xy") or []:
-                    if all(((op[0] - pp[0]) ** 2 + (op[1] - pp[1]) ** 2) >= 64.0 for pp in pos_pts):
+                    if x1 <= op[0] <= x2 and y1 <= op[1] <= y2 and all(
+                        ((op[0] - pp[0]) ** 2 + (op[1] - pp[1]) ** 2) >= 64.0 for pp in pos_pts
+                    ):
                         neg_pts.append((float(op[0]), float(op[1])))
-
             if kind == "hollow_frame":
-                cx_f, cy_f = x1 + (x2 - x1) / 2.0, y1 + (y2 - y1) / 2.0
-                neg_pts.append((cx_f, cy_f))
-            else:
-                for nx, ny in (
-                    (max(0, x1 - 4), max(0, y1 - 4)),
-                    (min(img_w - 1, x2 + 4), min(img_h - 1, y2 + 4)),
-                ):
-                    if not fg_mask[ny, nx]:
-                        neg_pts.append((float(nx), float(ny)))
+                neg_pts.append((x1 + (x2 - x1) / 2.0, y1 + (y2 - y1) / 2.0))
 
-            if encoded_sam is not None:
-                pred_mask, _ = segmenter.predict_mask(
-                    encoded_sam,
-                    box_xyxy=(x1, y1, x2, y2),
-                    positive_points_xy=pos_pts,
-                    negative_points_xy=neg_pts[:10],
-                )
-            else:
-                pred_mask = fallback_box_grabcut_mask(
-                    rgb,
-                    non_plate_fg if np.any(non_plate_fg) else fg_mask,
-                    (x1, y1, x2, y2),
-                    positive_points_xy=pos_pts,
-                    negative_points_xy=neg_pts[:10],
-                )
+            prompts[oid] = {"box": (x1, y1, x2, y2), "pos": pos_pts, "neg": neg_pts}
+            logits_map[oid] = self._object_sam_logits(
+                segmenter, encoded_sam, rgb, fg_mask, obj, prompts[oid], plate_inner_eroded
+            )
 
-            obj_mask = pred_mask & box_mask & (non_plate_fg if kind == "hollow_frame" else fg_mask)
-            if kind == "hollow_frame":
-                if np.any(plate_inner_filled):
-                    eroded_inner = (
-                        cv2.erode(
-                            np.where(plate_inner_filled, 255, 0).astype(np.uint8),
-                            np.ones((5, 5), dtype=np.uint8),
-                        )
-                        > 0
-                    )
-                    obj_mask = obj_mask & (~eroded_inner)
-                obj_mask = obj_mask & non_plate_fg
-            else:
-                # Objenin dis kenarinda plaka rengi kaldiysa temizle
-                obj_mask = obj_mask & (~plate_color_union)
-                cand_in_box = non_plate_fg & box_mask
-                if int(np.sum(obj_mask)) < max(16, int(0.08 * int(np.sum(cand_in_box)))):
-                    obj_mask = cand_in_box
-                obj_mask = self._clean_isolated_speckles(
-                    obj_mask,
-                    kind=kind,
-                    pos_pts=pos_pts,
-                    shape_hint=str(obj.get("shape_hint") or "organic"),
-                )
+        resolved_masks, orphan_mask, parent_inpaint_holes = self._resolve_pixel_ownership(
+            non_plate_objs, logits_map, fg_mask, plate_inner_filled, plate_color_union
+        )
 
-            raw_fg_masks[oid] = obj_mask
-
-        # 3. Önden arkaya cakisma cozumleme (sub_part ustte kalir, kardes objeler cakismaz)
-        ordered_fg = sorted(non_plate_objs, key=lambda o: -int(o.get("z_order") or 0))
-        claimed_by_sibling = np.zeros((img_h, img_w), dtype=bool)
-        resolved_masks: dict[str, np.ndarray] = {}
-        parent_inpaint_holes: dict[str, np.ndarray] = {}
-
-        for obj in ordered_fg:
-            oid = obj["id"]
-            kind = obj["kind"]
-            m = raw_fg_masks.get(oid, np.zeros((img_h, img_w), dtype=bool)).copy()
-            parent_id = obj.get("parent_id")
-
-            m = m & (~claimed_by_sibling)
-            if not np.any(m):
-                continue
-
-            if kind == "sub_part" and parent_id and parent_id in raw_fg_masks:
-                existing_holes = parent_inpaint_holes.get(parent_id)
-                parent_inpaint_holes[parent_id] = (
-                    m if existing_holes is None else (existing_holes | m)
-                )
-            resolved_masks[oid] = m
-            claimed_by_sibling |= m
-
-        # Kutu icinde sahipsiz kalan kenar/kontur piksellerini en yakin objeye bagla
-        if resolved_masks:
-            union_claimed = np.zeros((img_h, img_w), dtype=bool)
-            owner_id_map = np.zeros((img_h, img_w), dtype=np.int32)
-            id_to_oid: dict[int, str] = {}
-            for idx_o, obj in enumerate(non_plate_objs, start=1):
-                oid = obj["id"]
-                if oid not in resolved_masks or obj.get("kind") == "hollow_frame":
+        # 3. Kalite kontrolu + hedefli onarim dongusu (olcum + VLM elestirmeni, en fazla 2 tur)
+        quality_report: dict[str, Any] = {
+            "rounds": 0,
+            "issues_found": [],
+            "repaired_layers": [],
+            "remaining_issues": [],
+            "critic_model": None,
+        }
+        obj_lookup = {o["id"]: o for o in non_plate_objs}
+        for round_idx in range(2):
+            issues = self._deterministic_quality_issues(
+                non_plate_objs, resolved_masks, orphan_mask, fg_mask
+            )
+            vlm_issues, critic_model = await self._vlm_quality_issues(
+                image_rgba, non_plate_objs, resolved_masks
+            )
+            if critic_model:
+                quality_report["critic_model"] = critic_model
+            issues.extend(vlm_issues)
+            if not issues:
+                break
+            quality_report["rounds"] = round_idx + 1
+            quality_report["issues_found"].extend(
+                {k: v for k, v in it.items() if k in ("layer_id", "problem", "source", "note")}
+                for it in issues
+            )
+            repaired_now: set[str] = set()
+            for it in issues:
+                lid = it["layer_id"]
+                if lid not in obj_lookup or lid not in prompts or len(repaired_now) >= 4:
                     continue
-                id_to_oid[idx_o] = oid
-                om = resolved_masks[oid]
-                owner_id_map[om] = idx_o
-                union_claimed |= om
-
-            leftover = non_plate_fg & (~union_claimed)
-            box_union = np.zeros((img_h, img_w), dtype=bool)
-            for obj in non_plate_objs:
-                if obj["id"] in resolved_masks and obj.get("kind") != "hollow_frame":
-                    bx, by, bw, bh = obj["bbox"]
-                    box_union[by : by + bh, bx : bx + bw] = True
-            leftover = leftover & box_union
-            if np.any(leftover) and np.any(owner_id_map > 0):
-                reassigned = _assign_leftover_voronoi(owner_id_map, union_claimed | leftover)
-                for idx_o, oid in id_to_oid.items():
-                    resolved_masks[oid] = reassigned == idx_o
+                pr = prompts[lid]
+                x1, y1, x2, y2 = pr["box"]
+                for px, py in it.get("add_points") or []:
+                    pr["pos"].append((float(px), float(py)))
+                    x1, y1 = min(x1, int(px) - 4), min(y1, int(py) - 4)
+                    x2, y2 = max(x2, int(px) + 4), max(y2, int(py) + 4)
+                for px, py in it.get("remove_points") or []:
+                    pr["neg"].append((float(px), float(py)))
+                pr["box"] = (max(0, x1), max(0, y1), min(img_w, x2), min(img_h, y2))
+                repaired_now.add(lid)
+            if not repaired_now:
+                quality_report["remaining_issues"] = quality_report["issues_found"][-len(issues) :]
+                break
+            for lid in repaired_now:
+                logits_map[lid] = self._object_sam_logits(
+                    segmenter,
+                    encoded_sam,
+                    rgb,
+                    fg_mask,
+                    obj_lookup[lid],
+                    prompts[lid],
+                    plate_inner_eroded,
+                    prev_logits=logits_map.get(lid),
+                )
+            resolved_masks, orphan_mask, parent_inpaint_holes = self._resolve_pixel_ownership(
+                non_plate_objs, logits_map, fg_mask, plate_inner_filled, plate_color_union
+            )
+            quality_report["repaired_layers"].extend(sorted(repaired_now))
+        else:
+            final_issues = self._deterministic_quality_issues(
+                non_plate_objs, resolved_masks, orphan_mask, fg_mask
+            )
+            quality_report["remaining_issues"] = [
+                {k: v for k, v in it.items() if k in ("layer_id", "problem", "source", "note")}
+                for it in final_issues
+            ]
+        quality_report["orphan_ratio"] = round(
+            float(np.sum(orphan_mask)) / max(1.0, float(np.sum(fg_mask))), 4
+        )
+        amodal_ai_budget = {"left": 3}
 
         for obj in non_plate_objs:
             oid = obj["id"]
             omask = resolved_masks.get(oid)
             if omask is None or int(np.sum(omask)) < 6:
                 continue
-            pos_pts_obj = [
-                (float(p[0]), float(p[1])) for p in obj.get("positive_points_xy") or []
-            ]
-            omask = self._clean_isolated_speckles(
-                omask,
-                kind=str(obj["kind"]),
-                pos_pts=pos_pts_obj,
-                shape_hint=str(obj.get("shape_hint") or "organic"),
-            )
             bbox = _compute_tight_bbox(omask)
             if bbox is None:
                 continue
@@ -1230,6 +1565,7 @@ class LayerDecomposer:
 
             hole_mask = parent_inpaint_holes.get(oid)
             item_override: np.ndarray | None = None
+            fill_hint = "subpart_inpaint"
             if hole_mask is not None and np.any(hole_mask):
                 # Goz cikarilinca etrafindaki ince koyu halka izini de ebeveyn rengiyle tamamla
                 dilated_hole = (
@@ -1256,7 +1592,7 @@ class LayerDecomposer:
                 item_override = np.zeros((img_h, img_w, 4), dtype=np.uint8)
                 item_override[by : by + bh, bx : bx + bw, :3] = src_crop_rgb
                 item_override[omask, 3] = 255
-            elif obj.get("kind") == "graphic_object":
+            elif obj.get("kind") in ("graphic_object", "sub_part"):
                 # Ustteki katmanlarin kapattigi eksik kismi (orn. masa arkasi) amodal tamamla
                 obj_z = int(obj.get("z_order") or 0)
                 occluder_union = np.zeros((img_h, img_w), dtype=bool)
@@ -1268,8 +1604,9 @@ class LayerDecomposer:
                         occluder_union |= resolved_masks[uid]
                 if np.any(occluder_union):
                     omask, item_override = await self._amodal_complete_occluded_object(
-                        image_rgba, omask, occluder_union
+                        image_rgba, omask, occluder_union, ai_budget=amodal_ai_budget
                     )
+                    fill_hint = "amodal_complete"
                     if item_override is not None:
                         nbbox = _compute_tight_bbox(omask)
                         if nbbox is not None:
@@ -1293,6 +1630,7 @@ class LayerDecomposer:
                     "area": int(np.sum(omask)),
                     "mask": omask,
                     "override_rgba": item_override,
+                    "fill_hint": fill_hint,
                     "fillHex": fill_hex,
                     "explicit_z": int(obj.get("z_order") or 5),
                     "parent_id": obj.get("parent_id"),
@@ -1319,7 +1657,7 @@ class LayerDecomposer:
                 fill_method = (
                     "backing_plate_complete"
                     if item["kind"] == "backing_plate"
-                    else "subpart_inpaint"
+                    else str(item.get("fill_hint") or "subpart_inpaint")
                 )
             else:
                 omask = item["mask"]
@@ -1366,6 +1704,7 @@ class LayerDecomposer:
             "complexity": {"complexity_score": 0.0, "planner_model": planner_model},
             "crop_box": None,
             "z_order_source": "vlm_sam2" if sam2_used else "vlm_fallback",
+            "quality_report": quality_report,
         }
 
     def _prepare_items(

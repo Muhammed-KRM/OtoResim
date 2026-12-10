@@ -102,6 +102,7 @@ class DecomposeResponse(BaseModel):
     layers: list[dict[str, Any]]
     backgroundPngB64: str
     correlationId: str
+    qualityReport: dict[str, Any] | None = None
 
 
 class DetectObjectsRequest(BaseModel):
@@ -553,6 +554,7 @@ async def decompose_image_endpoint(
         layers=result["layers"],
         backgroundPngB64=result["background_rgba_b64"],
         correlationId=get_correlation_id(),
+        qualityReport=result.get("quality_report"),
     )
 
 

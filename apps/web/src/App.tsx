@@ -1823,6 +1823,29 @@ export function App() {
     [activeDecomposeSourceLayer, dispatchCommand, showUndoToast],
   );
 
+  const announceDecomposeQuality = useCallback(
+    (
+      layerCount: number,
+      report:
+        | { repaired_layers?: string[]; remaining_issues?: Array<Record<string, unknown>> }
+        | null
+        | undefined,
+    ) => {
+      if (!report || layerCount === 0) return;
+      const repaired = new Set(report.repaired_layers ?? []).size;
+      const remaining = (report.remaining_issues ?? []).length;
+      const parts = [`${layerCount} katmana ayrıldı`];
+      parts.push(
+        repaired > 0
+          ? `kalite kontrolü ${repaired} katmanı onardı`
+          : 'kalite kontrolü sorun bulmadı',
+      );
+      if (remaining > 0) parts.push(`${remaining} sorun kaldı, elle kontrol edin`);
+      showUndoToast(parts.join(' · '));
+    },
+    [showUndoToast],
+  );
+
   // Katmanlara Ayır: item.bbox -> x/y/width/height ve rgbaB64 -> imageB64 + dataUri (Gap 14)
   const handleDecomposeImage = useCallback(
     async (req: LayerDecomposeRequest) => {
@@ -1839,6 +1862,7 @@ export function App() {
           req.selectedItems.includes('logo_parts') ||
           req.selectedItems.includes('logo_vector_parts');
         applyDecomposedLayers(items, isCanvasSplit);
+        announceDecomposeQuality(items.length, res.qualityReport);
       } catch (err) {
         setDecomposeError(
           err instanceof Error ? err.message : 'Katman ayrıştırma başarısız oldu.',
@@ -1847,7 +1871,7 @@ export function App() {
         setDecomposeProcessing(false);
       }
     },
-    [applyDecomposedLayers, projectId],
+    [announceDecomposeQuality, applyDecomposedLayers, projectId],
   );
 
   const handleDetectObjectsForModal = useCallback(
@@ -1878,6 +1902,7 @@ export function App() {
         });
         const items = res.layers as unknown as DecomposePreviewLayer[];
         applyDecomposedLayers(items, Boolean(activeDecomposeSourceLayer));
+        announceDecomposeQuality(items.length, res.qualityReport);
       } catch (err) {
         setDecomposeError(
           err instanceof Error ? err.message : 'Seçili nesneler katmanlara ayrılamadı.',
@@ -1886,7 +1911,7 @@ export function App() {
         setDecomposeProcessing(false);
       }
     },
-    [activeDecomposeSourceLayer, applyDecomposedLayers, projectId],
+    [activeDecomposeSourceLayer, announceDecomposeQuality, applyDecomposedLayers, projectId],
   );
 
   // AI Relight: extractLayerImageB64 -> visionRelight -> relightedPngB64'ü imageB64 & dataUri'ye yaz (Gap 15)
