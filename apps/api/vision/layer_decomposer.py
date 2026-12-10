@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import io
 import json
@@ -875,20 +876,25 @@ class LayerDecomposer:
 
         result_rgb = fallback_rgb
         hole_px = int(np.sum(local_hole))
+        fg_std = float(np.std(crop_rgb[local_omask]))
         budget_ok = ai_budget is None or ai_budget.get("left", 0) > 0
-        if self._proxy_client is not None and hole_px >= 150 and budget_ok:
+        if self._proxy_client is not None and hole_px >= 500 and fg_std > 8.0 and budget_ok:
             if ai_budget is not None:
                 ai_budget["left"] = ai_budget.get("left", 0) - 1
             crop_rgba_in = np.dstack([crop_rgb, np.where(local_omask, 255, 0).astype(np.uint8)])
             buf = io.BytesIO()
             Image.fromarray(crop_rgba_in, mode="RGBA").save(buf, format="PNG")
             try:
-                gen_res = await self._proxy_client.generate_image(
-                    "This is a single isolated graphic object with a missing region that was "
-                    "hidden behind another object. Reconstruct ONLY the missing part so the object "
-                    "looks complete, continuing its exact existing colors, flat facets, edges and "
-                    "shading style. Do not add new objects, text or details. Keep the same size.",
-                    input_images=[(buf.getvalue(), "image/png")],
+                gen_res = await asyncio.wait_for(
+                    self._proxy_client.generate_image(
+                        "This is a single isolated graphic object with a missing region that was "
+                        "hidden behind another object. Reconstruct ONLY the missing part so the "
+                        "object looks complete, continuing its exact existing colors, flat "
+                        "facets, edges and shading style. Do not add new objects, text or "
+                        "details. Keep the same size.",
+                        input_images=[(buf.getvalue(), "image/png")],
+                    ),
+                    timeout=30.0,
                 )
                 with Image.open(io.BytesIO(gen_res.image_bytes)) as ai_img:
                     ai_rgb = np.array(ai_img.convert("RGB"), dtype=np.uint8)
@@ -905,7 +911,7 @@ class LayerDecomposer:
                 if diff <= 30.0:
                     result_rgb = fallback_rgb.copy()
                     result_rgb[local_hole] = ai_rgb[local_hole]
-            except (ProviderError, OSError, ValueError):
+            except (ProviderError, TimeoutError, OSError, ValueError):
                 result_rgb = fallback_rgb
 
         override_rgba = np.zeros((img_h, img_w, 4), dtype=np.uint8)
@@ -1244,7 +1250,7 @@ class LayerDecomposer:
         img_h, img_w = image_rgba.shape[:2]
         rgb = image_rgba[:, :, :3]
         order = [o for o in objects if o["id"] in resolved]
-        thumb = 200
+        thumb = 140
         cols = min(4, max(1, len(order)))
         rows = (len(order) + cols - 1) // cols
         sheet = np.full((rows * (thumb + 24), cols * thumb, 3), (200, 204, 212), dtype=np.uint8)
@@ -1267,14 +1273,14 @@ class LayerDecomposer:
                 sheet, str(i + 1), (ox + 4, oy - 6), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 0), 2
             )
 
-        def _png_b64(arr: np.ndarray) -> str:
+        def _jpg_b64(arr: np.ndarray) -> str:
             buf = io.BytesIO()
-            Image.fromarray(arr, mode="RGB").save(buf, format="PNG")
+            Image.fromarray(arr, mode="RGB").save(buf, format="JPEG", quality=85)
             return base64.b64encode(buf.getvalue()).decode("ascii")
 
         preview = rgb
-        if max(img_h, img_w) > 1024:
-            s = 1024.0 / max(img_h, img_w)
+        if max(img_h, img_w) > 768:
+            s = 768.0 / max(img_h, img_w)
             preview = cv2.resize(
                 rgb, (int(img_w * s), int(img_h * s)), interpolation=cv2.INTER_AREA
             )
@@ -1292,26 +1298,33 @@ class LayerDecomposer:
         )
         settings = get_settings()
         try:
-            completion = await self._proxy_client.chat_completions(
-                [
-                    {
-                        "role": "user",
-                        "content": [
-                            {"type": "text", "text": prompt},
-                            {
-                                "type": "image_url",
-                                "image_url": {"url": f"data:image/png;base64,{_png_b64(preview)}"},
-                            },
-                            {
-                                "type": "image_url",
-                                "image_url": {"url": f"data:image/png;base64,{_png_b64(sheet)}"},
-                            },
-                        ],
-                    }
-                ],
-                model=settings.antigravity_fast_model,
+            completion = await asyncio.wait_for(
+                self._proxy_client.chat_completions(
+                    [
+                        {
+                            "role": "user",
+                            "content": [
+                                {"type": "text", "text": prompt},
+                                {
+                                    "type": "image_url",
+                                    "image_url": {
+                                        "url": f"data:image/jpeg;base64,{_jpg_b64(preview)}"
+                                    },
+                                },
+                                {
+                                    "type": "image_url",
+                                    "image_url": {
+                                        "url": f"data:image/jpeg;base64,{_jpg_b64(sheet)}"
+                                    },
+                                },
+                            ],
+                        }
+                    ],
+                    model=settings.antigravity_fast_model,
+                ),
+                timeout=20.0,
             )
-        except (ProviderError, ValueError, TypeError):
+        except (ProviderError, TimeoutError, ValueError, TypeError):
             return [], None
 
         choices = completion.get("choices") or []
@@ -1490,16 +1503,19 @@ class LayerDecomposer:
             "critic_model": None,
         }
         obj_lookup = {o["id"]: o for o in non_plate_objs}
+        prev_vlm_flagged = False
         for round_idx in range(2):
             issues = self._deterministic_quality_issues(
                 non_plate_objs, resolved_masks, orphan_mask, fg_mask
             )
-            vlm_issues, critic_model = await self._vlm_quality_issues(
-                image_rgba, non_plate_objs, resolved_masks
-            )
-            if critic_model:
-                quality_report["critic_model"] = critic_model
-            issues.extend(vlm_issues)
+            if round_idx == 0 or prev_vlm_flagged:
+                vlm_issues, critic_model = await self._vlm_quality_issues(
+                    image_rgba, non_plate_objs, resolved_masks
+                )
+                prev_vlm_flagged = bool(vlm_issues)
+                if critic_model:
+                    quality_report["critic_model"] = critic_model
+                issues.extend(vlm_issues)
             if not issues:
                 break
             quality_report["rounds"] = round_idx + 1
@@ -1551,7 +1567,7 @@ class LayerDecomposer:
         quality_report["orphan_ratio"] = round(
             float(np.sum(orphan_mask)) / max(1.0, float(np.sum(fg_mask))), 4
         )
-        amodal_ai_budget = {"left": 3}
+        amodal_ai_budget = {"left": 1}
 
         for obj in non_plate_objs:
             oid = obj["id"]

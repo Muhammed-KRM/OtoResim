@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import io
 import json
@@ -115,15 +116,15 @@ def _build_vlm_preview_b64(image_rgba: np.ndarray, fg_mask: np.ndarray) -> str:
         )
         rgb[~fg_mask] = bg_fill
     max_side = max(img_h, img_w)
-    if max_side > 1024:
-        scale = 1024.0 / float(max_side)
+    if max_side > 768:
+        scale = 768.0 / float(max_side)
         rgb = cv2.resize(
             rgb,
             (max(1, int(round(img_w * scale))), max(1, int(round(img_h * scale)))),
             interpolation=cv2.INTER_AREA,
         )
     buf = io.BytesIO()
-    Image.fromarray(rgb, mode="RGB").save(buf, format="PNG")
+    Image.fromarray(rgb, mode="RGB").save(buf, format="JPEG", quality=85)
     return base64.b64encode(buf.getvalue()).decode("ascii")
 
 
@@ -435,7 +436,7 @@ async def plan_semantic_objects(
                     {"type": "text", "text": user_text},
                     {
                         "type": "image_url",
-                        "image_url": {"url": f"data:image/png;base64,{preview_b64}"},
+                        "image_url": {"url": f"data:image/jpeg;base64,{preview_b64}"},
                     },
                 ],
             },
@@ -443,7 +444,10 @@ async def plan_semantic_objects(
 
         for model_name in (settings.antigravity_smart_model, settings.antigravity_fast_model):
             try:
-                completion = await proxy_client.chat_completions(messages, model=model_name)
+                completion = await asyncio.wait_for(
+                    proxy_client.chat_completions(messages, model=model_name),
+                    timeout=25.0,
+                )
                 choices = completion.get("choices") or []
                 content = ""
                 if choices and isinstance(choices[0], dict):
@@ -462,7 +466,7 @@ async def plan_semantic_objects(
                             "modelUsed": model_name,
                             "fg_mask": fg_mask,
                         }
-            except (ProviderError, ValueError, TypeError):
+            except (ProviderError, TimeoutError, ValueError, TypeError):
                 continue
 
     fallback = _fallback_plan_objects(image_rgba, fg_mask)
